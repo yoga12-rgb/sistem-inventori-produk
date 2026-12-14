@@ -128,6 +128,31 @@ const SearchSelect = React.forwardRef<HTMLSelectElement, SearchSelectProps>(
     const searchInputRef = React.useRef<HTMLInputElement | null>(null);
     const hiddenSelectRef = React.useRef<HTMLSelectElement | null>(null);
 
+    // Sinkronkan state uncontrolled/hidden <select> ketika <form> di-reset (termasuk React 19 form action).
+    React.useEffect(() => {
+      const el = hiddenSelectRef.current;
+      const form = el?.form;
+      if (!el || !form) return;
+
+      const onFormReset = () => {
+        if (isControlled) {
+          queueMicrotask(() => {
+            if (hiddenSelectRef.current) {
+              hiddenSelectRef.current.value = String(controlledValue);
+            }
+          });
+        } else {
+          const first = options.find((o) => !o.disabled);
+          const resetTo =
+            defaultValue !== undefined ? String(defaultValue) : (first?.value ?? "");
+          setUncontrolledValue(resetTo);
+        }
+      };
+
+      form.addEventListener("reset", onFormReset);
+      return () => form.removeEventListener("reset", onFormReset);
+    }, [controlledValue, defaultValue, isControlled, options]);
+
     React.useImperativeHandle(forwardedRef, () => hiddenSelectRef.current!, []);
 
     const [open, setOpen] = React.useState(false);
@@ -152,28 +177,46 @@ const SearchSelect = React.forwardRef<HTMLSelectElement, SearchSelectProps>(
       if (!trigger) return;
       const rect = trigger.getBoundingClientRect();
       const margin = 8;
+      const viewportW = window.innerWidth;
       const viewportH = window.innerHeight;
       const spaceBelow = viewportH - rect.bottom;
       const desired = Math.min(320, filteredOptions.length * 36 + 64);
       const placeAbove = spaceBelow < desired + margin && rect.top > spaceBelow;
+      const popoverW = Math.min(Math.max(rect.width, 240), viewportW - 16);
+      const clampedLeft = Math.max(8, Math.min(rect.left, viewportW - popoverW - 8));
       setCoords({
         top: placeAbove ? rect.top - 4 : rect.bottom + 4,
-        left: rect.left,
+        left: clampedLeft,
         width: rect.width,
         placeAbove,
       });
     }, [filteredOptions.length]);
 
-    const openPopover = React.useCallback(() => {
-      if (disabled) return;
-      updateCoords();
-      setSearch("");
-      const idx = options.findIndex((o) => o.value === currentValue);
-      setHighlight(idx >= 0 ? idx : 0);
-      setOpen(true);
-      // Focus search input setelah popover terbuka
-      setTimeout(() => searchInputRef.current?.focus(), 0);
-    }, [currentValue, disabled, options, updateCoords]);
+    const openPopover = React.useCallback(
+      (initialSearch = "") => {
+        if (disabled) return;
+        updateCoords();
+        setSearch(initialSearch);
+        if (initialSearch) {
+          setHighlight(0);
+        } else {
+          const idx = options.findIndex((o) => o.value === currentValue);
+          setHighlight(idx >= 0 ? idx : 0);
+        }
+        setOpen(true);
+        // Focus search input setelah popover terbuka
+        setTimeout(() => {
+          const input = searchInputRef.current;
+          if (!input) return;
+          input.focus();
+          if (initialSearch) {
+            const len = input.value.length;
+            input.setSelectionRange(len, len);
+          }
+        }, 0);
+      },
+      [currentValue, disabled, options, updateCoords],
+    );
 
     const closePopover = React.useCallback(() => {
       setOpen(false);
@@ -184,10 +227,13 @@ const SearchSelect = React.forwardRef<HTMLSelectElement, SearchSelectProps>(
       if (!open) return;
       updateCoords();
       const onScrollOrResize = () => updateCoords();
-      window.addEventListener("scroll", onScrollOrResize, true);
+      window.addEventListener("scroll", onScrollOrResize, {
+        capture: true,
+        passive: true,
+      });
       window.addEventListener("resize", onScrollOrResize);
       return () => {
-        window.removeEventListener("scroll", onScrollOrResize, true);
+        window.removeEventListener("scroll", onScrollOrResize, { capture: true });
         window.removeEventListener("resize", onScrollOrResize);
       };
     }, [open, updateCoords]);
@@ -195,21 +241,29 @@ const SearchSelect = React.forwardRef<HTMLSelectElement, SearchSelectProps>(
     // Outside click.
     React.useEffect(() => {
       if (!open) return;
-      const onPointer = (e: MouseEvent) => {
+      const onPointer = (e: PointerEvent) => {
         const t = e.target as Node;
         if (popoverRef.current?.contains(t)) return;
         if (triggerRef.current?.contains(t)) return;
         closePopover();
       };
-      document.addEventListener("mousedown", onPointer);
-      return () => document.removeEventListener("mousedown", onPointer);
+      document.addEventListener("pointerdown", onPointer);
+      return () => document.removeEventListener("pointerdown", onPointer);
     }, [open, closePopover]);
 
-    // Reset highlight saat search berubah
+    // Reset highlight hanya saat string pencarian berubah (bukan saat baru dibuka).
+    const prevSearchRef = React.useRef(search);
     React.useEffect(() => {
-      if (!open) return;
-      setHighlight(filteredOptions.length > 0 ? 0 : -1);
-    }, [search, filteredOptions.length, open]);
+      if (!open) {
+        prevSearchRef.current = search;
+        return;
+      }
+      if (prevSearchRef.current !== search) {
+        prevSearchRef.current = search;
+        const firstEnabled = filteredOptions.findIndex((o) => !o.disabled);
+        setHighlight(firstEnabled >= 0 ? firstEnabled : -1);
+      }
+    }, [search, filteredOptions, open]);
 
     const commit = React.useCallback(
       (next: string) => {
@@ -280,9 +334,9 @@ const SearchSelect = React.forwardRef<HTMLSelectElement, SearchSelectProps>(
           return;
         }
         if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-          // Buka langsung dan mulai search
+          // Buka langsung dan simpan karakter pertama untuk pencarian
           e.preventDefault();
-          openPopover();
+          openPopover(e.key);
           // search input akan fokus otomatis
         }
         return;
@@ -291,6 +345,8 @@ const SearchSelect = React.forwardRef<HTMLSelectElement, SearchSelectProps>(
       // (kita hanya handle Escape & Tab di sini untuk fallback)
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
+        e.nativeEvent.stopImmediatePropagation();
         closePopover();
         triggerRef.current?.focus();
       }
@@ -306,7 +362,7 @@ const SearchSelect = React.forwardRef<HTMLSelectElement, SearchSelectProps>(
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         moveHighlight(-1);
-      } else if (e.key === "Enter" || e.key === " ") {
+      } else if (e.key === "Enter") {
         e.preventDefault();
         const o = filteredOptions[highlight];
         if (o && !o.disabled) {
@@ -314,8 +370,12 @@ const SearchSelect = React.forwardRef<HTMLSelectElement, SearchSelectProps>(
         }
       } else if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
+        e.nativeEvent.stopImmediatePropagation();
         closePopover();
         triggerRef.current?.focus();
+      } else if (e.key === "Tab") {
+        closePopover();
       }
       // Jangan stopPropagation untuk typing biasa
     };

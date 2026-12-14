@@ -1,4 +1,4 @@
-﻿# Database
+# Database
 
 Sumber kebenaran skema ada di `supabase/migrations/`. Dokumen ini hanya peta tingkat tinggi.
 
@@ -96,19 +96,24 @@ Audit trail seluruh perubahan stok. Tipe:
 
 ## Indeks
 
-| Index                                                            | Tujuan                                                                                                       |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `idx_products_sku`                                               | Lookup cepat per SKU                                                                                         |
-| `idx_products_category`                                          | Filter produk per kategori                                                                                   |
-| `idx_product_categories_active_sort` (partial: `is_active`)      | Render chip kategori berurutan                                                                               |
-| `idx_batches_fifo` (partial: `remaining_qty > 0`)                | FIFO scan per product+location                                                                               |
-| `idx_batches_expires_at` (partial: not null)                     | Notifikasi expired                                                                                           |
-| `idx_movements_loc_date`                                         | Inventory matrix per outlet/tanggal (general)                                                                |
-| `idx_movements_eod_lookup`                                       | **EOD per kategori & matrix per movement_type** — composite `(location_id, movement_type, occurred_at desc)` |
-| `idx_movements_sale_out` (partial: `movement_type = 'sale_out'`) | **Riwayat penjualan & EOD Terjual** — partial index, footprint kecil                                         |
-| `idx_sales_location_date`                                        | EOD sales header                                                                                             |
-| `idx_sales_voided_at`                                            | Filter sales yang sudah di-void                                                                              |
-| `idx_transfers_status` / `_from_loc` / `_to_loc`                 | Inbox transfer                                                                                               |
+| Index                                                                 | Tujuan                                                                                                       |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `products_sku_key` (unique constraint)                                | Lookup cepat & unik per SKU (menggantikan `idx_products_sku` yang redundan)                                  |
+| `idx_products_category`                                               | Filter produk per kategori                                                                                   |
+| `idx_product_categories_active_sort` (partial: `is_active`)           | Render chip kategori berurutan                                                                               |
+| `idx_batches_fifo` (partial: `remaining_qty > 0`)                     | FIFO scan per product+location                                                                               |
+| `idx_batches_location_active_produced` (partial: `remaining_qty > 0`) | Daftar stok & batch aktif per lokasi                                                                         |
+| `idx_batches_active_expires` (partial: active & not null)             | Notifikasi expired di dashboard                                                                              |
+| `idx_movements_loc_date`                                              | Inventory matrix per outlet/tanggal (general)                                                                |
+| `idx_movements_eod_lookup`                                            | **EOD per kategori & matrix per movement_type** — composite `(location_id, movement_type, occurred_at desc)` |
+| `idx_movements_sale_out` (partial: `movement_type = 'sale_out'`)      | **Riwayat penjualan & EOD Terjual** — partial index, footprint kecil                                         |
+| `idx_movements_ref_type_id` (partial: `reference_id is not null`)     | Lookup reversal saat `fn_void_sale` & `fn_update_transfer_items`                                             |
+| `idx_movements_occurred_at_id` & `idx_movements_type_occurred`        | Timeline global `/aktivitas`, `/matrix`, dan riwayat produksi                                                |
+| `idx_sales_location_date` & `idx_sales_occurred_at`                   | EOD sales header & riwayat penjualan lintas outlet                                                           |
+| `idx_sales_voided_at`                                                 | Filter sales yang sudah di-void                                                                              |
+| `idx_transfers_status` / `_from_loc` / `_to_loc`                      | Daftar transfer                                                                                              |
+| `idx_transfers_to_active` (partial: `pending`/`in_transit`)           | Badge & notifikasi inbox transfer aktif                                                                      |
+| `idx_transfers_from_to_created`                                       | Counter harian nomor transfer per rute                                                                       |
 
 ## Trigger
 
@@ -117,13 +122,21 @@ Audit trail seluruh perubahan stok. Tipe:
 
 ## Helper RLS
 
-Tiga function `security definer` membaca `profiles` user saat ini:
+Empat function `security definer` membaca `profiles` user aktif saat ini (`is_active = true`):
 
+- `is_active_user()` → `boolean`
 - `current_role()` → `user_role`
 - `current_outlet_id()` → `uuid`
 - `is_super_admin()` → `boolean`
 
-Dipakai dalam policy untuk mengizinkan kasir hanya menulis ke outlet sendiri.
+Dipakai dalam policy agar user yang dinonaktifkan kehilangan seluruh akses baca/tulis, dan membatasi tulis langsung tabel operasional (`stock_batches`, `stock_movements`, `sales`, `sale_items`, `transfers`, `transfer_items`) hanya ke `super_admin` (kasir melakukan mutasi lewat RPC `SECURITY DEFINER` terverifikasi).
+
+### Hardening Keamanan & `EXECUTE` Grants
+
+- `EXECUTE` dari role `PUBLIC` dan `anon` dicabut pada seluruh fungsi di schema `public`; fungsi internal (`_tx_restore_source`, `fn_deduct_stock_fifo`) tidak dapat dipanggil langsung oleh client (`authenticated`).
+- Seluruh RPC transfer (`fn_create_transfer`, `fn_ship_transfer`, `fn_confirm_transfer`, `fn_cancel_transfer`, `fn_reject_transfer`, `fn_update_transfer_items`) serta RPC kasir (`fn_record_sale`, `fn_void_sale`, `fn_record_disposal`) memakai `SECURITY DEFINER` dengan validasi profil aktif (`is_active = true`), role, dan kepemilikan outlet.
+- RPC produksi & stok awal (`fn_record_production`, `fn_record_production_batch`, `fn_record_stock_entry`, `fn_update_production_qty`, `fn_void_production`, `fn_initial_stock_entry_batch`) mewajibkan `is_super_admin()` dan row-locking `FOR UPDATE` saat mengubah/menghapus batch.
+- View `v_stock_per_location` menggunakan `security_invoker = true` agar tunduk pada RLS tabel sumber.
 
 ## Realtime
 
@@ -146,7 +159,7 @@ Menambahkan tiga function Postgres + satu view agregat. Semua function `security
 
 ### View `v_stock_per_location`
 
-Agregat `remaining_qty > 0` per produk + lokasi. Extended dengan kolom `category_code` dan `category_name` (join ke `product_categories`).
+Agregat `remaining_qty > 0` per produk + lokasi dengan `security_invoker = true`. Extended dengan kolom `category_code` dan `category_name` (join ke `product_categories`).
 
 ---
 
@@ -184,7 +197,7 @@ Format: `TR-[KODE_ASAL]-[KODE_TUJUAN]-[N]-YYYY-MM-DD`. Menggunakan `pg_advisory_
 
 ### `fn_eod_report(p_location_id, p_date)` → `jsonb`
 
-Sekarang mengecualikan sale yang di-void (`sale_out - sale_void`).
+Menghitung penjualan bersih hari terkait dengan menyaring `sale_out` dari header `sales` yang `voided_at IS NULL` (sehingga void lintas-hari tidak memotong penjualan hari lain).
 
 ---
 
@@ -194,16 +207,16 @@ Sekarang mengecualikan sale yang di-void (`sale_out - sale_void`).
 
 ### `fn_inventory_matrix_cell(product_id, location_id, date, kind)`
 
-Kolom matrix sekarang termasuk `transfer_loss`. Rumus closing:
+Kolom matrix sekarang termasuk `transfer_loss` (sebagai breakdown informasional dari `transfer_out`, tidak memotong saldo dua kali). Rumus closing:
 
 ```
 closing = opening + produced_in + entered_in + transfer_in + adjustment_in
-         - transfer_out - transfer_loss - sold
+         - transfer_out - sold
          - expired_out - damage_out - compliment_out - tester_out
          - adjustment_out
 ```
 
-`sold` sekarang NET: `sale_out - sale_void`.
+`sold` sekarang NET: `sale_out - sale_void`. Drilldown `fn_inventory_matrix_cell` mendukung `kind = 'transfer_loss'` dan menyertakan `sale_void` pada `sold` serta `in`.
 
 ---
 
@@ -217,9 +230,9 @@ Tipe movement baru: `sale_void` untuk reversal stok saat void sale.
 
 `voided_at`, `voided_by`, `void_reason`.
 
-### RLS untuk UPDATE sales
+### Akses & Eksekusi `fn_void_sale`
 
-Kasir hanya boleh void sale-nya sendiri di hari yang sama (Asia/Jakarta). Super admin bebas.
+Eksekusi void terpusat di `fn_void_sale` (`SECURITY DEFINER`): kasir hanya boleh void sale miliknya sendiri di outletnya pada hari yang sama (`Asia/Jakarta`), sedangkan Super Admin bebas. Direct `UPDATE` ke tabel `sales` oleh kasir diblokir RLS.
 
 ### `fn_void_sale(p_sale_id, p_reason?)`
 
@@ -257,19 +270,9 @@ Edit qty/item transfer saat status `pending`. Rebuild items.
 
 ## Migration `initial_stock_entry` (Iterasi 9)
 
-### `fn_initial_stock_entry(p_location_id, p_product_id, p_quantity, p_produced_at?, p_expires_at?, p_notes?)`
-
-Function baru untuk mengisi stok awal saat go-live. Tidak seperti `fn_record_production` yang hanya terbatas di Central Pastry, function ini bisa dipanggil untuk **lokasi mana pun** (outlet).
-
-- Membuat batch baru di `stock_batches` dengan `produced_at`, `expires_at` sesuai parameter
-- Log movement sebagai `adjustment_in` dengan `reference_type = 'initial_stock'`
-- Untuk produk perishable: `produced_at` wajib diisi
-- Untuk produk non-perishable: `produced_at` diisi `now()` jika null, `expires_at` selalu null
-- `security invoker` — Server Action sudah gating via `requireSuperAdmin()`
-
 ### `fn_initial_stock_entry_batch(p_items)`
 
-Batch RPC untuk halaman `/initial-stock`. Menulis banyak item stok awal dalam
+Batch RPC untuk halaman `/initial-stock` (menggantikan `fn_initial_stock_entry` single-item yang telah dihapus). Menulis banyak item stok awal dalam
 satu transaksi PostgreSQL:
 
 - Input JSONB array berisi `location_id`, `product_id`, `quantity`,

@@ -73,6 +73,18 @@ export async function createTransferAction(
     };
   }
 
+  if (
+    data.mode === "one_way" &&
+    me.profile?.role !== "super_admin"
+  ) {
+    return {
+      ok: false,
+      message:
+        "Hanya Super Admin yang dapat membuat transfer langsung (one-way).",
+      fieldErrors: { mode: "Hanya Super Admin" },
+    };
+  }
+
   const supabase = await createSupabaseServerClient();
   if (
     me.profile?.role !== "super_admin" &&
@@ -113,6 +125,10 @@ export async function createTransferAction(
 
   revalidatePath("/transfer");
   revalidatePath("/stok");
+  revalidatePath("/matrix");
+  revalidatePath("/eod");
+  revalidatePath("/aktivitas");
+  revalidatePath("/");
   redirect(`/transfer/${newId as string}`);
 }
 
@@ -131,6 +147,10 @@ async function callRpc(
   transferId: string,
 ): Promise<RpcState> {
   await requireUser();
+  if (!z.string().uuid().safeParse(transferId).success) {
+    return { ok: false, message: "ID transfer tidak valid." };
+  }
+
   const supabase = await createSupabaseServerClient();
   const { error } =
     fn === "fn_ship_transfer"
@@ -155,6 +175,10 @@ async function callRpc(
   revalidatePath("/transfer");
   revalidatePath(`/transfer/${transferId}`);
   revalidatePath("/stok");
+  revalidatePath("/matrix");
+  revalidatePath("/eod");
+  revalidatePath("/aktivitas");
+  revalidatePath("/");
   return { ok: true };
 }
 

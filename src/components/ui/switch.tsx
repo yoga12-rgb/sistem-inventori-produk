@@ -35,9 +35,9 @@ const Switch = React.forwardRef<HTMLInputElement, SwitchProps>(
         />
         <span
           aria-hidden
-          className="relative h-6 w-11 rounded-full bg-muted transition-colors peer-checked:bg-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40"
+          className="relative h-6 w-11 rounded-full bg-muted transition-colors peer-checked:bg-primary peer-checked:[&>span]:translate-x-5 peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40"
         >
-          <span className="absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-background shadow transition-transform peer-checked:translate-x-5" />
+          <span className="absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-background shadow transition-transform" />
         </span>
         {label ? <span className="text-sm">{label}</span> : null}
       </label>

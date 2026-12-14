@@ -26,10 +26,6 @@ export type OutletFormState = {
   fieldErrors?: Partial<Record<keyof z.infer<typeof outletSchema>, string>>;
 };
 
-function emptyState(): OutletFormState {
-  return { ok: false };
-}
-
 export async function saveOutletAction(
   _prev: OutletFormState,
   formData: FormData,
@@ -55,9 +51,40 @@ export async function saveOutletAction(
   }
 
   const supabase = await createSupabaseServerClient();
-  const data = parsed.data;
+  const data = { ...parsed.data, code: parsed.data.code.toUpperCase() };
 
   if (data.id) {
+    const { data: currentLoc, error: curErr } = await supabase
+      .from("locations")
+      .select("type, is_active")
+      .eq("id", data.id)
+      .maybeSingle();
+    if (curErr || !currentLoc) {
+      return { ok: false, message: curErr?.message ?? "Outlet tidak ditemukan." };
+    }
+
+    if (currentLoc.is_active && !data.is_active) {
+      const depErr = await checkLocationDeactivateBlockers(supabase, data.id);
+      if (depErr) return { ok: false, message: depErr };
+    }
+
+    if (currentLoc.type === "outlet" && data.type === "central_kitchen") {
+      const { count: cashierCount, error: cashErr } = await supabase
+        .from("profiles")
+        .select("*", { count: "exact", head: true })
+        .eq("outlet_id", data.id)
+        .eq("role", "cashier")
+        .eq("is_active", true);
+      if (cashErr) return { ok: false, message: cashErr.message };
+      if ((cashierCount ?? 0) > 0) {
+        return {
+          ok: false,
+          message:
+            "Tidak dapat mengubah outlet menjadi Central Pastry karena masih ada kasir aktif yang ditugaskan di lokasi ini.",
+        };
+      }
+    }
+
     const { error } = await supabase
       .from("locations")
       .update({
@@ -97,9 +124,15 @@ export async function toggleOutletActiveAction(
   await requireSuperAdmin();
   const id = formData.get("id") as string | null;
   const next = formData.get("next") === "true";
-  if (!id) return { ok: false, message: "ID outlet tidak ditemukan." };
+  if (!id || !z.string().uuid().safeParse(id).success) {
+    return { ok: false, message: "ID outlet tidak valid." };
+  }
 
   const supabase = await createSupabaseServerClient();
+  if (!next) {
+    const depErr = await checkLocationDeactivateBlockers(supabase, id);
+    if (depErr) return { ok: false, message: depErr };
+  }
   const { error } = await supabase
     .from("locations")
     .update({ is_active: next })
@@ -111,9 +144,50 @@ export async function toggleOutletActiveAction(
   return { ok: true };
 }
 
+async function checkLocationDeactivateBlockers(
+  supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>,
+  locationId: string,
+): Promise<string | null> {
+  const [batchRes, transferRes, userRes] = await Promise.all([
+    supabase
+      .from("stock_batches")
+      .select("*", { count: "exact", head: true })
+      .eq("location_id", locationId)
+      .gt("remaining_qty", 0),
+    supabase
+      .from("transfers")
+      .select("*", { count: "exact", head: true })
+      .or(`from_location_id.eq.${locationId},to_location_id.eq.${locationId}`)
+      .in("status", ["pending", "in_transit"]),
+    supabase
+      .from("profiles")
+      .select("*", { count: "exact", head: true })
+      .eq("outlet_id", locationId)
+      .eq("is_active", true),
+  ]);
+
+  if (batchRes.error) return batchRes.error.message;
+  if (transferRes.error) return transferRes.error.message;
+  if (userRes.error) return userRes.error.message;
+
+  if ((batchRes.count ?? 0) > 0) {
+    return "Lokasi masih memiliki stok aktif. Habiskan, buang, atau transfer stok sebelum menonaktifkan.";
+  }
+  if ((transferRes.count ?? 0) > 0) {
+    return "Lokasi masih memiliki transfer pending/in-transit yang perlu diselesaikan terlebih dahulu.";
+  }
+  if ((userRes.count ?? 0) > 0) {
+    return "Masih ada pengguna aktif yang ditugaskan di lokasi ini. Pindahkan atau nonaktifkan pengguna terlebih dahulu.";
+  }
+  return null;
+}
+
 function errorToState(message: string): OutletFormState {
   // Pesan unik dari Postgres untuk constraint code.
-  if (message.includes("locations_code_key")) {
+  if (
+    message.includes("locations_code_key") ||
+    message.includes("idx_locations_code_ci")
+  ) {
     return {
       ok: false,
       message: "Kode outlet sudah dipakai.",
@@ -122,5 +196,3 @@ function errorToState(message: string): OutletFormState {
   }
   return { ok: false, message };
 }
-
-export const initialOutletState = emptyState;

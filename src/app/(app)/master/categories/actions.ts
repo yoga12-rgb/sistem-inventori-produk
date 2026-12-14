@@ -114,6 +114,9 @@ export async function toggleCategoryActiveAction(
   next: boolean,
 ): Promise<{ ok: boolean; message?: string }> {
   await requireSuperAdmin();
+  if (!z.string().uuid().safeParse(id).success) {
+    return { ok: false, message: "ID kategori tidak valid." };
+  }
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase
     .from("product_categories")

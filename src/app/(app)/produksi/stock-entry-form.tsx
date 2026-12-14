@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useActionState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,6 +8,7 @@ import { Select } from "@/components/ui/select";
 import { SearchSelect } from "@/components/ui/search-select";
 import { Textarea } from "@/components/ui/textarea";
 import { FormField } from "@/components/ui/form-field";
+import { formatJakartaDateTimeLocal } from "@/lib/format";
 import { recordStockEntryAction } from "./actions";
 import type { StockEntryFormState } from "./state";
 
@@ -15,11 +16,6 @@ type Product = { id: string; sku: string; name: string; unit: string };
 type Location = { id: string; code: string; name: string };
 
 const initialState: StockEntryFormState = { ok: false };
-
-function toLocalInput(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 export function StockEntryForm({
   products,
@@ -36,13 +32,19 @@ export function StockEntryForm({
   );
   const formRef = useRef<HTMLFormElement>(null);
   const enteredAtRef = useRef<HTMLInputElement>(null);
+  const [productId, setProductId] = useState("");
+  const prevStateRef = useRef(state);
 
   useEffect(() => {
+    if (prevStateRef.current === state) return;
+    prevStateRef.current = state;
     if (!state.ok) return;
     if (enteredAtRef.current) {
-      enteredAtRef.current.defaultValue = toLocalInput(new Date());
+      enteredAtRef.current.defaultValue = formatJakartaDateTimeLocal();
     }
     formRef.current?.reset();
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setProductId("");
   }, [state]);
 
   return (
@@ -59,7 +61,8 @@ export function StockEntryForm({
             id="product_id"
             name="product_id"
             required
-            defaultValue=""
+            value={productId}
+            onChange={(e) => setProductId(e.currentTarget.value)}
             placeholder="Pilih produk"
             searchPlaceholder="Cari produk…"
           >
@@ -124,7 +127,7 @@ export function StockEntryForm({
             name="entered_at"
             type="datetime-local"
             ref={enteredAtRef}
-            defaultValue={toLocalInput(new Date())}
+            defaultValue={formatJakartaDateTimeLocal()}
             required
           />
         </FormField>

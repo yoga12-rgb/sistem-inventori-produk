@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useActionState } from "react";
+import { useState, useTransition } from "react";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -17,10 +16,13 @@ type Product = {
   name: string;
   unit: string;
   category_id: string | null;
+  category?: { id: string; name: string } | null;
   is_perishable: boolean;
   default_shelf_life_hours: number | null;
   expiry_warning_hours: number;
   expiry_discount_percent: number;
+  min_stock: number;
+  sort_order: number;
   is_active: boolean;
 };
 
@@ -43,21 +45,31 @@ export function ProductFormDialog({
   const [perishable, setPerishable] = useState<boolean>(
     product?.is_perishable ?? true,
   );
-  const [state, action, pending] = useActionState(
-    saveProductAction,
-    initialState,
-  );
-
-  useEffect(() => {
-    if (state.ok) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setOpen(false);
-    }
-  }, [state]);
+  const [state, setState] = useState<ProductFormState>(initialState);
+  const [pending, startTransition] = useTransition();
 
   const handleOpen = () => {
+    setState(initialState);
     setPerishable(product?.is_perishable ?? true);
     setOpen(true);
+  };
+
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const fd = new FormData(form);
+    startTransition(async () => {
+      try {
+        const nextState = await saveProductAction(state, fd);
+        setState(nextState);
+        if (nextState.ok) {
+          form.reset();
+          setOpen(false);
+        }
+      } catch {
+        setState({ ok: false, message: "Koneksi bermasalah saat menyimpan." });
+      }
+    });
   };
 
   return (
@@ -71,7 +83,7 @@ export function ProductFormDialog({
         title={product ? "Ubah Produk" : "Tambah Produk"}
         description="Tiap varian = produk independen dengan SKU sendiri."
       >
-        <form action={action} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
           {product ? <input type="hidden" name="id" value={product.id} /> : null}
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -136,6 +148,12 @@ export function ProductFormDialog({
               defaultValue={product?.category_id ?? ""}
             >
               <option value="">— Tanpa kategori —</option>
+              {product?.category &&
+              !categories.some((c) => c.id === product.category?.id) ? (
+                <option value={product.category.id}>
+                  {product.category.name} (Nonaktif)
+                </option>
+              ) : null}
               {categories.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -144,10 +162,44 @@ export function ProductFormDialog({
             </Select>
           </FormField>
 
+          <FormField
+            label="Stok minimum"
+            htmlFor="min_stock"
+            error={state.fieldErrors?.min_stock}
+            hint="0 = nonaktif. Peringatan muncul jika stok <= batas ini."
+          >
+            <Input
+              id="min_stock"
+              name="min_stock"
+              type="number"
+              min={0}
+              step={1}
+              inputMode="numeric"
+              defaultValue={product?.min_stock ?? 0}
+            />
+          </FormField>
+
+          <FormField
+            label="Urutan tampil"
+            htmlFor="sort_order"
+            error={state.fieldErrors?.sort_order}
+            hint="Angka lebih kecil tampil lebih atas (mengikuti urutan Google Sheets)."
+          >
+            <Input
+              id="sort_order"
+              name="sort_order"
+              type="number"
+              min={0}
+              step={1}
+              inputMode="numeric"
+              defaultValue={product?.sort_order ?? 999}
+            />
+          </FormField>
+
           <div className="rounded-lg border bg-background/50 p-4 space-y-4">
             <Switch
               name="is_perishable"
-              defaultChecked={perishable}
+              checked={perishable}
               onChange={(e) => setPerishable(e.currentTarget.checked)}
               label="Perishable (punya masa ketahanan)"
             />

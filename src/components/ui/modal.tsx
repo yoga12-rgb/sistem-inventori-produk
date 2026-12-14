@@ -4,6 +4,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { lockBodyScroll } from "@/lib/body-scroll-lock";
 import { Button } from "@/components/ui/button";
 
 type ModalProps = {
@@ -45,15 +46,12 @@ export function Modal({
   children,
 }: ModalProps) {
   const panelRef = React.useRef<HTMLDivElement | null>(null);
+  const titleId = React.useId();
 
-  // Lock body scroll while open.
+  // Lock body scroll while open (ref-counted across nested Modal/Sheet).
   React.useEffect(() => {
     if (!open) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previous;
-    };
+    return lockBodyScroll();
   }, [open]);
 
   // Focus management: move focus into the dialog on open, restore on close.
@@ -65,12 +63,20 @@ export function Modal({
     const raf = requestAnimationFrame(() => {
       const panel = panelRef.current;
       if (!panel) return;
-      // Prefer first form field so keyboard users land where they can type.
-      const firstField = panel.querySelector<HTMLElement>(
-        "input:not([disabled]):not([type='hidden']),select:not([disabled]),textarea:not([disabled])",
+      // Prefer first visible form field so keyboard users land where they can type,
+      // skipping hidden native <select tabIndex={-1} aria-hidden> backing Select/SearchSelect.
+      const candidates = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          "input:not([disabled]):not([type='hidden']),select:not([disabled]),textarea:not([disabled]),button[role='combobox']:not([disabled])",
+        ),
+      ).filter(
+        (el) =>
+          !el.hasAttribute("aria-hidden") &&
+          el.getAttribute("tabindex") !== "-1" &&
+          el.offsetParent !== null,
       );
-      if (firstField) {
-        firstField.focus();
+      if (candidates[0]) {
+        candidates[0].focus();
         return;
       }
       const [first] = getFocusable(panel);
@@ -94,6 +100,8 @@ export function Modal({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
         onOpenChange(false);
         return;
       }
@@ -132,7 +140,7 @@ export function Modal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="modal-title"
+      aria-labelledby={titleId}
       className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
     >
       <div
@@ -144,13 +152,13 @@ export function Modal({
         ref={panelRef}
         tabIndex={-1}
         className={cn(
-          "relative z-10 m-3 w-full max-w-lg rounded-xl border bg-card p-5 shadow-xl outline-none",
+          "relative z-10 m-3 max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-xl border bg-card p-5 shadow-xl outline-none",
           className,
         )}
       >
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 id="modal-title" className="text-base font-semibold">
+            <h2 id={titleId} className="text-base font-semibold">
               {title}
             </h2>
             {description ? (

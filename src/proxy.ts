@@ -17,8 +17,8 @@ export const config = {
     /*
      * Match all paths except:
      * - _next/static, _next/image (build assets)
-     * - favicon, common image extensions (static files)
+     * - favicon, web manifest, common image extensions (static files)
      */
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest)$).*)",
   ],
 };

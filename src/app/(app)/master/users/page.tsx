@@ -23,25 +23,23 @@ export default async function UsersPage() {
   const supabase = await createSupabaseServerClient();
   const admin = createSupabaseAdminClient();
 
-  const { data: profilesData, error: profilesErr } = await supabase
-    .from("profiles")
-    .select(
-      "id, full_name, role, outlet_id, is_active, outlet:locations(id, code, name)",
-    )
-    .order("full_name", { ascending: true });
+  const [{ data: profilesData, error: profilesErr }, usersResult] =
+    await Promise.all([
+      supabase
+        .from("profiles")
+        .select(
+          "id, full_name, role, outlet_id, is_active, outlet:locations(id, code, name)",
+        )
+        .order("full_name", { ascending: true }),
+      admin.auth.admin.listUsers({ perPage: 1000 }).catch(() => null),
+    ]);
 
-  let emailMap = new Map<string, string | null>();
-  try {
-    const { data: usersList, error: usersErr } =
-      await admin.auth.admin.listUsers({ perPage: 1000 });
-    if (!usersErr) {
-      emailMap = new Map(
-        usersList.users.map((u) => [u.id, u.email ?? null] as const),
-      );
-    }
-  } catch {
-    // Tidak fatal; halaman tetap berfungsi tanpa kolom email.
-  }
+  const emailMap =
+    usersResult && !usersResult.error
+      ? new Map(
+          usersResult.data.users.map((u) => [u.id, u.email ?? null] as const),
+        )
+      : new Map<string, string | null>();
 
   const users = ((profilesData ?? []) as unknown as ProfileRow[]).map(
     (p): UserRow => ({

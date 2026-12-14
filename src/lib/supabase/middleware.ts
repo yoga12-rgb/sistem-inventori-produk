@@ -1,6 +1,13 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { publicEnv } from "@/lib/env";
+import { safeRedirectPath } from "@/lib/safe-redirect";
+
+function copyCookies(source: NextResponse, target: NextResponse) {
+  for (const cookie of source.cookies.getAll()) {
+    target.cookies.set(cookie);
+  }
+}
 
 /**
  * Used by `proxy.ts` (the Next.js 16 replacement for middleware) to keep the
@@ -37,20 +44,28 @@ export async function updateSession(request: NextRequest) {
 
   const { pathname } = request.nextUrl;
   const isAuthRoute = pathname.startsWith("/login");
-  const isPublic = isAuthRoute || pathname.startsWith("/auth");
+  const isPublic =
+    isAuthRoute ||
+    pathname.startsWith("/auth") ||
+    pathname.startsWith("/logout");
 
   if (!user && !isPublic) {
     const loginUrl = request.nextUrl.clone();
+    const nextPath = `${pathname}${request.nextUrl.search}`;
     loginUrl.pathname = "/login";
-    loginUrl.searchParams.set("next", pathname);
-    return NextResponse.redirect(loginUrl);
+    loginUrl.search = "";
+    loginUrl.searchParams.set("next", nextPath);
+    const redirectRes = NextResponse.redirect(loginUrl, { status: 303 });
+    copyCookies(response, redirectRes);
+    return redirectRes;
   }
 
   if (user && isAuthRoute) {
-    const homeUrl = request.nextUrl.clone();
-    homeUrl.pathname = "/";
-    homeUrl.search = "";
-    return NextResponse.redirect(homeUrl);
+    const target = safeRedirectPath(request.nextUrl.searchParams.get("next"));
+    const redirectUrl = new URL(target, request.url);
+    const redirectRes = NextResponse.redirect(redirectUrl);
+    copyCookies(response, redirectRes);
+    return redirectRes;
   }
 
   return response;

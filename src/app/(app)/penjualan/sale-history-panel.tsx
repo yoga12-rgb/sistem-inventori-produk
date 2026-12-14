@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Ban,
   ChevronLeft,
@@ -15,6 +15,7 @@ import {
   formatDateTime,
   formatJakartaDateLong,
   formatNumber,
+  isValidJakartaDate,
   jakartaDayRangeIso,
   shiftJakartaDate,
   todayJakartaIso,
@@ -106,12 +107,10 @@ export function SaleHistoryPanel({
 }) {
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
   const toast = useToast();
-  const today = useMemo(() => todayLocalIso(), []);
+  const today = todayLocalIso();
 
-  const [date, setDate] = useState<string>(() => {
-    if (typeof window === "undefined") return today;
-    return window.localStorage.getItem(DATE_KEY) ?? today;
-  });
+  const [date, setDate] = useState<string>(today);
+  const [dateReady, setDateReady] = useState(false);
   const [rows, setRows] = useState<SaleHistoryRow[]>(initialSales);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,34 +121,91 @@ export function SaleHistoryPanel({
   const [voidReason, setVoidReason] = useState("");
   const [voiding, setVoiding] = useState(false);
 
-  // Persist tanggal pilihan.
+  // Restore tanggal pilihan hanya jika disimpan hari ini (sesuai DATE_KEY + tanggal berlaku).
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    window.localStorage.setItem(DATE_KEY, date);
-  }, [date]);
+    const syncId = window.setTimeout(() => {
+      try {
+        const raw = window.localStorage.getItem(DATE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { savedOn?: string; date?: string } | string;
+          if (
+            typeof parsed === "object" &&
+            parsed !== null &&
+            parsed.savedOn === todayLocalIso() &&
+            typeof parsed.date === "string" &&
+            isValidJakartaDate(parsed.date)
+          ) {
+            setDate(parsed.date);
+          } else {
+            window.localStorage.removeItem(DATE_KEY);
+          }
+        }
+      } catch {
+        window.localStorage.removeItem(DATE_KEY);
+      }
+      setDateReady(true);
+    }, 0);
+    return () => window.clearTimeout(syncId);
+  }, []);
+
+  // Simpan hanya jika user melihat tanggal selain hari ini (dan catat tanggal hari simpan).
+  useEffect(() => {
+    if (!dateReady || typeof window === "undefined") return;
+    const currentToday = todayLocalIso();
+    if (date === currentToday) {
+      window.localStorage.removeItem(DATE_KEY);
+    } else {
+      window.localStorage.setItem(
+        DATE_KEY,
+        JSON.stringify({ savedOn: currentToday, date }),
+      );
+    }
+  }, [dateReady, date]);
+
+  const requestIdRef = useRef(0);
+  const voidInFlightRef = useRef(false);
 
   const fetchByDate = useCallback(
     async (iso: string) => {
+      const reqId = ++requestIdRef.current;
+      if (!isValidJakartaDate(iso)) {
+        setRows([]);
+        setError(null);
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       setError(null);
-      const { start, end } = dayRangeIso(iso);
-      const { data, error } = await supabase
-        .from("sales")
-        .select(
-          `
-            id, occurred_at, notes, voided_at, voided_by, void_reason,
-            created_by_id:created_by,
-            location:locations(id, code, name),
-            items:sale_items(quantity, product:products(name, unit)),
-            created_by:profiles!sales_created_by_fkey(full_name)
-          `,
-        )
-        .gte("occurred_at", start)
-        .lt("occurred_at", end)
-        .order("occurred_at", { ascending: false });
-      if (error) setError(error.message);
-      else setRows(((data ?? []) as unknown as SaleHistoryRow[]) ?? []);
-      setLoading(false);
+      try {
+        const { start, end } = dayRangeIso(iso);
+        const { data, error } = await supabase
+          .from("sales")
+          .select(
+            `
+              id, occurred_at, notes, voided_at, voided_by, void_reason,
+              created_by_id:created_by,
+              location:locations(id, code, name),
+              items:sale_items(quantity, product:products(name, unit)),
+              created_by:profiles!sales_created_by_fkey(full_name)
+            `,
+          )
+          .gte("occurred_at", start)
+          .lt("occurred_at", end)
+          .order("occurred_at", { ascending: false });
+        if (reqId !== requestIdRef.current) return;
+        if (error) setError(error.message);
+        else setRows(((data ?? []) as unknown as SaleHistoryRow[]) ?? []);
+      } catch (err) {
+        if (reqId === requestIdRef.current) {
+          setError(
+            err instanceof Error ? err.message : "Gagal memuat riwayat penjualan",
+          );
+        }
+      } finally {
+        if (reqId === requestIdRef.current) {
+          setLoading(false);
+        }
+      }
     },
     [supabase],
   );
@@ -157,12 +213,12 @@ export function SaleHistoryPanel({
   // Refetch saat tab aktif atau tanggal berubah. Skip fetch awal kalau
   // tanggalnya hari ini DAN data initial masih dipakai.
   useEffect(() => {
-    if (!active) return;
+    if (!active || !dateReady) return;
     if (usingInitial && date === today) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void fetchByDate(date);
     setUsingInitial(false);
-  }, [active, date, today, usingInitial, fetchByDate]);
+  }, [active, dateReady, date, today, usingInitial, fetchByDate]);
 
   // Refetch saat refreshKey berubah (mis. sale baru dibuat di tab Kasir),
   // sambil tab Riwayat aktif. Skip mount pertama (refreshKey=0).
@@ -223,29 +279,39 @@ export function SaleHistoryPanel({
   }, [voiding]);
 
   const handleConfirmVoid = useCallback(async () => {
-    if (!voidTarget) return;
+    if (!voidTarget || voidInFlightRef.current) return;
+    voidInFlightRef.current = true;
     setVoiding(true);
-    const result = await voidSaleAction(
-      voidTarget.id,
-      voidReason.trim() || null,
-    );
-    setVoiding(false);
-    if (result.ok) {
-      toast.success("Transaksi dibatalkan", "Stok dikembalikan otomatis.");
-      setVoidTarget(null);
-      setVoidReason("");
-      void fetchByDate(date);
-      onVoided?.();
-    } else {
+    try {
+      const result = await voidSaleAction(
+        voidTarget.id,
+        voidReason.trim() || null,
+      );
+      if (result.ok) {
+        toast.success("Transaksi dibatalkan", "Stok dikembalikan otomatis.");
+        setVoidTarget(null);
+        setVoidReason("");
+        void fetchByDate(date);
+        onVoided?.();
+      } else {
+        toast.error(
+          "Gagal membatalkan",
+          result.message ?? "Coba lagi atau hubungi admin.",
+        );
+      }
+    } catch {
       toast.error(
         "Gagal membatalkan",
-        result.message ?? "Coba lagi atau hubungi admin.",
+        "Koneksi bermasalah saat membatalkan transaksi.",
       );
+    } finally {
+      voidInFlightRef.current = false;
+      setVoiding(false);
     }
   }, [voidTarget, voidReason, fetchByDate, date, toast, onVoided]);
 
   return (
-    <div className="space-y-4">
+    <div className="h-full space-y-4 overflow-y-auto pr-1">
       <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="outline"

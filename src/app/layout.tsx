@@ -19,13 +19,19 @@ export const metadata: Metadata = {
   title: "Sistem Inventaris Multi-Outlet",
   description:
     "Manajemen stok, produksi, dan transfer real-time untuk multi-outlet.",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "Inventaris",
+  },
 };
 
 export const viewport: Viewport = {
-  // Tablet-first: cegah zoom otomatis pada input di iPad/Android tablet.
+  // Tablet-first: biarkan zoom tetap tersedia (input sudah 16px) &
+  // pastikan keyboard virtual Android me-resize konten dengan rapi.
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
+  interactiveWidget: "resizes-content",
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#ffffff" },
     { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },

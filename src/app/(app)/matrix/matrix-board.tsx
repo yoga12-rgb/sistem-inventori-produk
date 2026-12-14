@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -13,9 +13,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useToast } from "@/components/ui/toast";
+import { downloadCsv, toCsv } from "@/lib/csv";
 import {
   formatJakartaDateLong,
   formatNumber,
+  isValidJakartaDate,
   shiftJakartaDate,
   todayJakartaIso,
 } from "@/lib/format";
@@ -45,6 +48,7 @@ type MatrixRow = {
   entered_in: number;
   transfer_in: number;
   transfer_out: number;
+  transfer_loss: number;
   sold: number;
   expired_out: number;
   damage_out: number;
@@ -110,6 +114,7 @@ export function MatrixBoard({
   // Locations dari provider — tidak fetch ulang per navigasi.
   const { locations, productById, categoryById } = useMasterData();
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
+  const toast = useToast();
 
   const [date, setDate] = useState<string>(todayJakartaIso());
   const [locationId, setLocationId] = useState<string | "all">(
@@ -121,22 +126,83 @@ export function MatrixBoard({
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [pageSize, setPageSize] = useState<number | null>(null);
+  const [pageSize, setPageSize] = useState<number>(MIN_PAGE_SIZE);
+  const pageSizeRef = useRef<number>(MIN_PAGE_SIZE);
+  const requestIdRef = useRef(0);
   const [filterReady, setFilterReady] = useState(false);
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Sync filter tersimpan setelah mount agar render pertama server/client sama.
+  const handleExportCsv = () => {
+    if (allRows.length === 0) return;
+    const headers = [
+      "Tanggal",
+      "SKU",
+      "Produk",
+      "Satuan",
+      "Perishable",
+      "Kode Lokasi",
+      "Lokasi",
+      "Stok Awal",
+      "Masuk",
+      "Oper In",
+      "Oper Out",
+      "Susut Transfer",
+      "Terjual",
+      "Expired",
+      "Compliment",
+      "Tester",
+      "Rusak",
+      "Koreksi (-)",
+      "Stok Akhir",
+    ];
+    const dataRows = allRows.map((r) => [
+      date,
+      r.sku,
+      r.product_name,
+      r.unit,
+      r.is_perishable ? "Ya" : "Tidak",
+      r.location_code,
+      r.location_name,
+      r.opening,
+      r.produced_in + r.entered_in + r.adjustment_in,
+      r.transfer_in,
+      r.transfer_out,
+      r.transfer_loss,
+      r.sold,
+      r.expired_out,
+      r.compliment_out,
+      r.tester_out,
+      r.damage_out,
+      r.adjustment_out,
+      r.closing,
+    ]);
+    const loc =
+      locationId === "all"
+        ? "semua"
+        : (locations.find((l) => l.id === locationId)?.code ?? "outlet");
+    downloadCsv(
+      `matriks-stok-${date}-${loc.toLowerCase()}.csv`,
+      toCsv(headers, dataRows),
+    );
+    toast.success("CSV diunduh", `${allRows.length} baris matriks diekspor.`);
+  };
+
   useEffect(() => {
     const syncId = window.setTimeout(() => {
       const saved = readSavedFilter();
-      if (saved?.locationId) {
+      if (
+        saved?.locationId &&
+        (saved.locationId === "all" ||
+          locations.some((l) => l.id === saved.locationId))
+      ) {
         setLocationId(saved.locationId);
       }
       setFilterReady(true);
     }, 0);
     return () => window.clearTimeout(syncId);
-  }, []);
+  }, [locations]);
 
   // Persist filter lokasi setelah sync awal selesai.
   useEffect(() => {
@@ -151,6 +217,11 @@ export function MatrixBoard({
     (a: MatrixRow, b: MatrixRow) => {
       const productA = productById.get(a.product_id);
       const productB = productById.get(b.product_id);
+      const productSortA = productA?.sort_order ?? Number.MAX_SAFE_INTEGER;
+      const productSortB = productB?.sort_order ?? Number.MAX_SAFE_INTEGER;
+
+      if (productSortA !== productSortB) return productSortA - productSortB;
+
       const categoryA = productA?.category_id
         ? categoryById.get(productA.category_id)
         : null;
@@ -183,6 +254,9 @@ export function MatrixBoard({
 
   const fetchRows = useCallback(
     async () => {
+      if (!isValidJakartaDate(date)) {
+        return { data: [] as MatrixRow[], error: null };
+      }
       return await supabase
         .rpc("fn_inventory_matrix", {
           p_date: date,
@@ -202,7 +276,13 @@ export function MatrixBoard({
       frame = window.requestAnimationFrame(() => {
         const visibleRows = Math.ceil(node.clientHeight / ESTIMATED_ROW_HEIGHT);
         const next = Math.max(MIN_PAGE_SIZE, visibleRows + OVERSCAN_ROWS);
+        pageSizeRef.current = next;
         setPageSize((prev) => (prev === next ? prev : next));
+        setRows((prev) =>
+          allRows.length > prev.length && next > prev.length
+            ? allRows.slice(0, next)
+            : prev,
+        );
       });
     };
 
@@ -214,11 +294,12 @@ export function MatrixBoard({
       if (frame !== null) window.cancelAnimationFrame(frame);
       resizeObserver.disconnect();
     };
-  }, []);
+  }, [allRows]);
 
   useEffect(() => {
-    if (pageSize === null) return;
+    if (!filterReady) return;
 
+    const reqId = ++requestIdRef.current;
     let cancelled = false;
     const timer = setTimeout(() => {
       void (async () => {
@@ -228,19 +309,30 @@ export function MatrixBoard({
         setHasMore(true);
         setError(null);
 
-        const { data, error } = await fetchRows();
-        if (cancelled) return;
-        if (error) {
-          setError(error.message);
-          setLoading(false);
-          return;
-        }
+        try {
+          const { data, error } = await fetchRows();
+          if (cancelled || reqId !== requestIdRef.current) return;
+          if (error) {
+            setError(error.message);
+            return;
+          }
 
-        const nextRows = sortRows(((data ?? []) as MatrixRow[]) ?? []);
-        setAllRows(nextRows);
-        setRows(nextRows.slice(0, pageSize));
-        setHasMore(nextRows.length > pageSize);
-        setLoading(false);
+          const nextRows = sortRows(((data ?? []) as MatrixRow[]) ?? []);
+          const initialSize = pageSizeRef.current;
+          setAllRows(nextRows);
+          setRows(nextRows.slice(0, initialSize));
+          setHasMore(nextRows.length > initialSize);
+        } catch (err) {
+          if (!cancelled && reqId === requestIdRef.current) {
+            setError(
+              err instanceof Error ? err.message : "Gagal memuat matriks stok",
+            );
+          }
+        } finally {
+          if (!cancelled && reqId === requestIdRef.current) {
+            setLoading(false);
+          }
+        }
       })();
     }, 0);
 
@@ -248,10 +340,10 @@ export function MatrixBoard({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [fetchRows, pageSize, sortRows]);
+  }, [fetchRows, filterReady, sortRows]);
 
   const loadMore = useCallback(() => {
-    if (pageSize === null || loadingMore || loading || !hasMore) return;
+    if (loadingMore || loading || !hasMore) return;
     setLoadingMore(true);
     setError(null);
 
@@ -262,26 +354,38 @@ export function MatrixBoard({
   }, [allRows, hasMore, loading, loadingMore, pageSize, rows.length]);
 
   const refresh = useCallback(async () => {
-    if (pageSize === null) return;
+    const reqId = ++requestIdRef.current;
     setLoading(true);
     setAllRows([]);
     setRows([]);
     setHasMore(true);
     setError(null);
 
-    const { data, error } = await fetchRows();
-    if (error) {
-      setError(error.message);
-      setLoading(false);
-      return;
-    }
+    try {
+      const { data, error } = await fetchRows();
+      if (reqId !== requestIdRef.current) return;
+      if (error) {
+        setError(error.message);
+        return;
+      }
 
-    const nextRows = sortRows(((data ?? []) as MatrixRow[]) ?? []);
-    setAllRows(nextRows);
-    setRows(nextRows.slice(0, pageSize));
-    setHasMore(nextRows.length > pageSize);
-    setLoading(false);
-  }, [fetchRows, pageSize, sortRows]);
+      const nextRows = sortRows(((data ?? []) as MatrixRow[]) ?? []);
+      const initialSize = pageSizeRef.current;
+      setAllRows(nextRows);
+      setRows(nextRows.slice(0, initialSize));
+      setHasMore(nextRows.length > initialSize);
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setError(
+          err instanceof Error ? err.message : "Gagal memuat matriks stok",
+        );
+      }
+    } finally {
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [fetchRows, sortRows]);
 
   useEffect(() => {
     const node = sentinelRef.current;
@@ -301,7 +405,7 @@ export function MatrixBoard({
   }, [loadMore]);
 
   return (
-    <div className="flex h-[calc(100dvh-10.5rem)] min-h-[26rem] flex-col gap-4 lg:h-[calc(100dvh-8rem)]">
+    <div className="flex h-[calc(100dvh-10.5rem)] min-h-[16rem] flex-col gap-4 lg:h-[calc(100dvh-8rem)]">
       <div className="sticky top-0 z-20 flex flex-shrink-0 flex-wrap items-end gap-3 bg-background pb-2">
         <div className="flex items-end gap-1">
           <Button
@@ -398,6 +502,16 @@ export function MatrixBoard({
           Muat ulang
         </Button>
 
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleExportCsv}
+          disabled={loading || allRows.length === 0}
+        >
+          <Download className="h-4 w-4" />
+          Ekspor CSV
+        </Button>
+
         <p className="ml-auto text-xs text-muted-foreground">
           {rows.length} baris dimuat - {formatHumanDate(date)}
         </p>
@@ -412,7 +526,14 @@ export function MatrixBoard({
           <table className="w-full min-w-[76rem] caption-bottom text-sm">
             <TableHeader>
               <TableRow>
-                <TableHead className={stickyHeadClass}>Produk</TableHead>
+                <TableHead
+                  className={cn(
+                    stickyHeadClass,
+                    "left-0 z-20 shadow-[1px_1px_0_var(--border)]",
+                  )}
+                >
+                  Produk
+                </TableHead>
                 <TableHead className={stickyHeadClass}>Lokasi</TableHead>
                 <TableHead className={cn(stickyHeadClass, "text-right")}>
                   Stok awal
@@ -425,6 +546,9 @@ export function MatrixBoard({
                 </TableHead>
                 <TableHead className={cn(stickyHeadClass, "text-right")}>
                   Oper out
+                </TableHead>
+                <TableHead className={cn(stickyHeadClass, "text-right")}>
+                  Susut
                 </TableHead>
                 <TableHead className={cn(stickyHeadClass, "text-right")}>
                   Terjual
@@ -442,6 +566,9 @@ export function MatrixBoard({
                   Rusak
                 </TableHead>
                 <TableHead className={cn(stickyHeadClass, "text-right")}>
+                  Koreksi (-)
+                </TableHead>
+                <TableHead className={cn(stickyHeadClass, "text-right")}>
                   Stok akhir
                 </TableHead>
               </TableRow>
@@ -450,14 +577,14 @@ export function MatrixBoard({
               {loading ? (
                 Array.from({ length: MIN_PAGE_SIZE }).map((_, i) => (
                   <TableRow key={i}>
-                    <TableCell colSpan={12} className="py-4">
+                    <TableCell colSpan={14} className="py-4">
                       <div className="h-5 animate-pulse rounded bg-muted" />
                     </TableCell>
                   </TableRow>
                 ))
               ) : rows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={12} className="py-10">
+                  <TableCell colSpan={14} className="py-10">
                     <EmptyState
                       title="Tidak ada aktivitas"
                       description="Belum ada stok atau movement untuk filter ini. Coba tanggal lain atau lokasi lain."
@@ -470,7 +597,7 @@ export function MatrixBoard({
                 const locationLabel = `${r.location_code} - ${r.location_name}`;
                 return (
                   <TableRow key={`${r.product_id}-${r.location_id}`}>
-                    <TableCell>
+                    <TableCell className="sticky left-0 z-10 bg-card shadow-[1px_0_0_var(--border)]">
                       <div className="font-medium">{r.product_name}</div>
                       <div className="font-mono text-xs text-muted-foreground">
                         {r.sku}
@@ -529,6 +656,16 @@ export function MatrixBoard({
                       locationLabel={locationLabel}
                     />
                     <Cell
+                      value={r.transfer_loss}
+                      unit={r.unit}
+                      productId={r.product_id}
+                      locationId={r.location_id}
+                      date={date}
+                      kind="transfer_loss"
+                      productName={r.product_name}
+                      locationLabel={locationLabel}
+                    />
+                    <Cell
                       value={r.sold}
                       unit={r.unit}
                       productId={r.product_id}
@@ -575,6 +712,16 @@ export function MatrixBoard({
                       locationId={r.location_id}
                       date={date}
                       kind="damage"
+                      productName={r.product_name}
+                      locationLabel={locationLabel}
+                    />
+                    <Cell
+                      value={r.adjustment_out}
+                      unit={r.unit}
+                      productId={r.product_id}
+                      locationId={r.location_id}
+                      date={date}
+                      kind="adjustment_out"
                       productName={r.product_name}
                       locationLabel={locationLabel}
                     />

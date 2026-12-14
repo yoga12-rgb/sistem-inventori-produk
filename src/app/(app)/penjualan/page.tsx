@@ -28,6 +28,22 @@ export default async function PenjualanPage() {
     ? locations.filter((l) => l.type === "outlet")
     : locations.filter((l) => l.id === myOutletId);
 
+  if (allowedOutlets.length === 0) {
+    return (
+      <div className="space-y-6">
+        <EmptyState
+          icon={Receipt}
+          title="Belum ada outlet untuk Anda"
+          description={
+            isAdmin
+              ? "Buat minimal satu outlet (bukan Central Pastry)."
+              : "Hubungi Super Admin untuk menugaskan outlet."
+          }
+        />
+      </div>
+    );
+  }
+
   // Riwayat hari ini (Asia/Jakarta) — cache awal untuk panel Riwayat supaya
   // tab pertama dibuka tetap instan; panel sendiri punya filter tanggal.
   const supabase = await createSupabaseServerClient();
@@ -48,22 +64,6 @@ export default async function PenjualanPage() {
     .lt("occurred_at", todayRange.end)
     .order("occurred_at", { ascending: false });
   const sales = (salesData ?? []) as unknown as SaleHistoryRow[];
-
-  if (allowedOutlets.length === 0) {
-    return (
-      <div className="space-y-6">
-        <EmptyState
-          icon={Receipt}
-          title="Belum ada outlet untuk Anda"
-          description={
-            isAdmin
-              ? "Buat minimal satu outlet (bukan Central Pastry)."
-              : "Hubungi Super Admin untuk menugaskan outlet."
-          }
-        />
-      </div>
-    );
-  }
 
   const defaultOutletId =
     allowedOutlets.find((l) => l.id === myOutletId)?.id ??

@@ -4,6 +4,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { lockBodyScroll } from "@/lib/body-scroll-lock";
 import { Button } from "@/components/ui/button";
 
 type SheetSide = "right" | "bottom";
@@ -15,6 +16,7 @@ type SheetProps = {
   description?: string;
   side?: SheetSide;
   className?: string;
+  rootClassName?: string;
   children: React.ReactNode;
 };
 
@@ -30,21 +32,24 @@ export function Sheet({
   description,
   side = "right",
   className,
+  rootClassName,
   children,
 }: SheetProps) {
+  const titleId = React.useId();
+
   React.useEffect(() => {
     if (!open) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previous;
-    };
+    return lockBodyScroll();
   }, [open]);
 
   React.useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onOpenChange(false);
+      if (e.key === "Escape") {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
+        onOpenChange(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -61,8 +66,8 @@ export function Sheet({
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby={title ? "sheet-title" : undefined}
-      className="fixed inset-0 z-50"
+      aria-labelledby={title ? titleId : undefined}
+      className={cn("fixed inset-0 z-50", rootClassName)}
     >
       <div
         aria-hidden
@@ -84,7 +89,7 @@ export function Sheet({
           <div className="flex items-start justify-between gap-3 border-b p-5">
             <div>
               {title ? (
-                <h2 id="sheet-title" className="text-base font-semibold">
+                <h2 id={titleId} className="text-base font-semibold">
                   {title}
                 </h2>
               ) : null}

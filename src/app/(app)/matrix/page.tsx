@@ -4,7 +4,7 @@ import { MatrixBoard } from "./matrix-board";
 import { requireUser } from "@/lib/auth";
 import { getMasterData } from "@/lib/master-data";
 
-export const metadata = { title: "Inventory Matrix — Sistem Inventaris" };
+export const metadata = { title: "Matriks Stok — Sistem Inventaris" };
 
 export default async function MatrixPage() {
   const me = await requireUser();

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useActionState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -15,6 +15,29 @@ import {
   updateUserAction,
   type UserFormState,
 } from "./actions";
+
+function PasswordInput(
+  props: Omit<React.ComponentProps<typeof Input>, "type">,
+) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="relative">
+      <Input
+        {...props}
+        type={visible ? "text" : "password"}
+        className="pr-10"
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((v) => !v)}
+        aria-label={visible ? "Sembunyikan password" : "Tampilkan password"}
+        className="absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:text-foreground"
+      >
+        {visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+      </button>
+    </div>
+  );
+}
 
 type UserRow = {
   id: string;
@@ -43,21 +66,32 @@ export function UserFormDialog({
   const outlets = locations.filter((l) => l.type === "outlet");
   const [open, setOpen] = useState(false);
   const [role, setRole] = useState<UserRow["role"]>(user?.role ?? "cashier");
-  const [state, action, pending] = useActionState(
-    user ? updateUserAction : createUserAction,
-    initialState,
-  );
-
-  useEffect(() => {
-    if (state.ok) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setOpen(false);
-    }
-  }, [state]);
+  const [state, setState] = useState<UserFormState>(initialState);
+  const [pending, startTransition] = useTransition();
 
   const handleOpen = () => {
+    setState(initialState);
     setRole(user?.role ?? "cashier");
     setOpen(true);
+  };
+
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const fd = new FormData(form);
+    const fn = user ? updateUserAction : createUserAction;
+    startTransition(async () => {
+      try {
+        const nextState = await fn(state, fd);
+        setState(nextState);
+        if (nextState.ok) {
+          form.reset();
+          setOpen(false);
+        }
+      } catch {
+        setState({ ok: false, message: "Koneksi bermasalah saat menyimpan." });
+      }
+    });
   };
 
   return (
@@ -75,7 +109,7 @@ export function UserFormDialog({
             : "Akun login Supabase + profil dibuat sekaligus."
         }
       >
-        <form action={action} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
           {user ? <input type="hidden" name="id" value={user.id} /> : null}
 
           {!user ? (
@@ -101,12 +135,12 @@ export function UserFormDialog({
                 error={state.fieldErrors?.password as string | undefined}
                 hint="Min. 8 karakter"
               >
-                <Input
+                <PasswordInput
                   id="password"
                   name="password"
-                  type="text"
                   autoComplete="new-password"
                   minLength={8}
+                  maxLength={128}
                   required
                 />
               </FormField>
@@ -163,9 +197,14 @@ export function UserFormDialog({
                 id="outlet_id"
                 name="outlet_id"
                 defaultValue={user?.outlet_id ?? ""}
-                required={role === "cashier"}
               >
                 <option value="">— Tidak ditugaskan —</option>
+                {user?.outlet_id &&
+                !outlets.some((o) => o.id === user.outlet_id) ? (
+                  <option value={user.outlet_id}>
+                    Outlet tersimpan (Nonaktif / Non-outlet)
+                  </option>
+                ) : null}
                 {outlets.map((o) => (
                   <option key={o.id} value={o.id}>
                     {o.code} — {o.name}
@@ -227,19 +266,43 @@ export function ResetPasswordDialog({
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const [state, action, pending] = useActionState(
-    resetUserPasswordAction,
-    initialState,
-  );
+  const [state, setState] = useState<UserFormState>(initialState);
+  const [pending, startTransition] = useTransition();
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (state.ok) {
-      const t = setTimeout(() => {
-        setOpen(false);
-      }, 1200);
-      return () => clearTimeout(t);
+    return () => {
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    };
+  }, []);
+
+  const handleOpen = () => {
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
     }
-  }, [state]);
+    setState(initialState);
+    setOpen(true);
+  };
+
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const fd = new FormData(form);
+    startTransition(async () => {
+      try {
+        const nextState = await resetUserPasswordAction(state, fd);
+        setState(nextState);
+        if (nextState.ok) {
+          form.reset();
+          if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = setTimeout(() => setOpen(false), 1200);
+        }
+      } catch {
+        setState({ ok: false, message: "Koneksi bermasalah saat mereset." });
+      }
+    });
+  };
 
   return (
     <>
@@ -247,7 +310,7 @@ export function ResetPasswordDialog({
         variant={variant ?? "ghost"}
         size={size ?? "sm"}
         title="Reset password"
-        onClick={() => setOpen(true)}
+        onClick={handleOpen}
       >
         {children}
       </Button>
@@ -257,7 +320,7 @@ export function ResetPasswordDialog({
         title="Reset Password"
         description={`Setel password baru untuk ${user.full_name}.`}
       >
-        <form action={action} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
           <input type="hidden" name="id" value={user.id} />
           <FormField
             label="Password baru"
@@ -266,11 +329,11 @@ export function ResetPasswordDialog({
             error={state.fieldErrors?.password as string | undefined}
             hint="Min. 8 karakter"
           >
-            <Input
+            <PasswordInput
               id="password"
               name="password"
-              type="text"
               minLength={8}
+              maxLength={128}
               required
               autoComplete="new-password"
             />

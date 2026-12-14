@@ -6,7 +6,9 @@ import {
   AlertTriangle,
   Ban,
   CheckCircle2,
+  Minus,
   Pencil,
+  Plus,
   Send,
   X,
 } from "lucide-react";
@@ -162,14 +164,27 @@ function ConfirmButton({
   const itemsWithDiff = useMemo(
     () =>
       items.map((it) => {
-        const received = Math.max(
-          0,
-          Math.min(it.quantity, Math.floor(Number(qtys[it.id] ?? it.quantity) || 0)),
-        );
+        const rawStr = (qtys[it.id] ?? "").trim();
+        let qtyError: string | null = null;
+        let parsed = it.quantity;
+        if (rawStr === "") {
+          qtyError = "Qty wajib diisi";
+          parsed = it.quantity;
+        } else if (!/^\d+$/.test(rawStr)) {
+          qtyError = "Harus bilangan bulat ≥ 0";
+          parsed = it.quantity;
+        } else {
+          parsed = Number(rawStr);
+          if (parsed < 0 || parsed > it.quantity) {
+            qtyError = `Harus 0 – ${formatNumber(it.quantity)}`;
+          }
+        }
+        const received = Math.max(0, Math.min(it.quantity, parsed));
         return {
           ...it,
           received,
-          loss: it.quantity - received,
+          loss: qtyError ? 0 : it.quantity - received,
+          qtyError,
           reason: reasons[it.id] ?? "",
         };
       }),
@@ -177,6 +192,7 @@ function ConfirmButton({
   );
 
   const totalLoss = itemsWithDiff.reduce((s, x) => s + x.loss, 0);
+  const hasInvalidQty = itemsWithDiff.some((x) => Boolean(x.qtyError));
   const hasMissingReason = itemsWithDiff.some(
     (x) => x.loss > 0 && x.reason.trim().length === 0,
   );
@@ -211,7 +227,7 @@ function ConfirmButton({
           <input type="hidden" name="id" value={id} />
           <input type="hidden" name="items" value={itemsJson} />
 
-          <div className="overflow-hidden rounded-md border">
+          <div className="overflow-x-auto rounded-md border">
             <table className="w-full text-sm">
               <thead className="bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground">
                 <tr>
@@ -239,22 +255,81 @@ function ConfirmButton({
                       </span>
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <Input
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        max={x.quantity}
-                        step={1}
-                        value={qtys[x.id] ?? ""}
-                        onChange={(e) => {
-                          const value = e.currentTarget.value;
-                          setQtys((prev) => ({
-                            ...prev,
-                            [x.id]: value,
-                          }));
-                        }}
-                        className="h-9 w-24 text-right tabular-nums"
-                      />
+                      <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex items-center rounded-md border bg-background">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const base = x.qtyError ? x.quantity : x.received;
+                              const next = Math.max(0, base - 1);
+                              setQtys((prev) => ({
+                                ...prev,
+                                [x.id]: String(next),
+                              }));
+                            }}
+                            disabled={!x.qtyError && x.received <= 0}
+                            className="grid h-11 w-11 place-items-center active:bg-accent disabled:opacity-40"
+                            aria-label={`Kurangi diterima ${x.product?.name ?? "item"}`}
+                          >
+                            <Minus className="h-4 w-4" />
+                          </button>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            max={x.quantity}
+                            step={1}
+                            value={qtys[x.id] ?? ""}
+                            onChange={(e) => {
+                              const value = e.currentTarget.value;
+                              setQtys((prev) => ({
+                                ...prev,
+                                [x.id]: value,
+                              }));
+                            }}
+                            required
+                            aria-label={`Qty diterima ${x.product?.name ?? "item"}`}
+                            className="h-11 w-14 border-x bg-transparent text-center text-base tabular-nums focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const base = x.qtyError ? 0 : x.received;
+                              const next = Math.min(x.quantity, base + 1);
+                              setQtys((prev) => ({
+                                ...prev,
+                                [x.id]: String(next),
+                              }));
+                            }}
+                            disabled={!x.qtyError && x.received >= x.quantity}
+                            className="grid h-11 w-11 place-items-center active:bg-accent disabled:opacity-40"
+                            aria-label={`Tambah diterima ${x.product?.name ?? "item"}`}
+                          >
+                            <Plus className="h-4 w-4" />
+                          </button>
+                        </div>
+                        {x.qtyError || x.received < x.quantity ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              setQtys((prev) => ({
+                                ...prev,
+                                [x.id]: String(x.quantity),
+                              }))
+                            }
+                            className="h-11 px-2.5 text-xs"
+                          >
+                            Utuh
+                          </Button>
+                        ) : null}
+                      </div>
+                      {x.qtyError ? (
+                        <p className="mt-1 text-xs text-destructive">
+                          {x.qtyError}
+                        </p>
+                      ) : null}
                     </td>
                     <td className="px-3 py-2">
                       <Input
@@ -310,11 +385,13 @@ function ConfirmButton({
             </Button>
             <Button
               type="submit"
-              disabled={pending || hasMissingReason}
+              disabled={pending || hasInvalidQty || hasMissingReason}
               title={
-                hasMissingReason
-                  ? "Isi alasan untuk setiap item yang ada susut"
-                  : undefined
+                hasInvalidQty
+                  ? "Periksa kolom qty diterima"
+                  : hasMissingReason
+                    ? "Isi alasan untuk setiap item yang ada susut"
+                    : undefined
               }
             >
               {pending ? "Memproses…" : "Konfirmasi terima"}

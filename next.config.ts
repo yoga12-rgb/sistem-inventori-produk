@@ -22,13 +22,18 @@ const isDev = process.env.NODE_ENV === "development";
 /** Supabase + dev-server URLs yang perlu di-allow di connect-src */
 function getSupabaseConnectSrc(): string {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-  // Selalu izinkan *.supabase.co untuk production
-  const src = ["'self'", "https://*.supabase.co", "wss://*.supabase.co"];
+  const src = ["'self'"];
 
-  // Tambahkan URL lokal (127.0.0.1 / localhost) jika dipakai supabase lokal
-  if (url.includes("127.0.0.1") || url.includes("localhost")) {
-    const wsUrl = url.replace(/^http/, "ws");
-    src.push(url, wsUrl);
+  if (url) {
+    try {
+      const parsed = new URL(url);
+      const wsOrigin = parsed.origin.replace(/^http/, "ws");
+      src.push(parsed.origin, wsOrigin);
+    } catch {
+      src.push("https://*.supabase.co", "wss://*.supabase.co");
+    }
+  } else {
+    src.push("https://*.supabase.co", "wss://*.supabase.co");
   }
 
   // Next dev/HMR bisa membuka websocket di random localhost port.
@@ -53,8 +58,9 @@ const csp = [
     ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'"
     : "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:",
+  "img-src 'self' data: blob:",
   "font-src 'self' data:",
+  "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -75,10 +81,14 @@ const nextConfig: NextConfig = {
             value:
               "camera=(), microphone=(), geolocation=(), interest-cohort=()",
           },
-          {
-            key: "Strict-Transport-Security",
-            value: "max-age=63072000; includeSubDomains; preload",
-          },
+          ...(isDev
+            ? []
+            : [
+                {
+                  key: "Strict-Transport-Security",
+                  value: "max-age=63072000; includeSubDomains",
+                },
+              ]),
           { key: "Content-Security-Policy", value: csp },
         ],
       },

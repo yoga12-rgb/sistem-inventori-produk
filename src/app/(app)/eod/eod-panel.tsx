@@ -1,13 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Copy, RefreshCw, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { useToast } from "@/components/ui/toast";
 import {
   formatJakartaDateLong,
   formatNumber,
+  isValidJakartaDate,
   jakartaDayRangeIso,
   todayJakartaIso,
 } from "@/lib/format";
@@ -55,6 +58,7 @@ type EodReport = {
 
 type TransferLine = {
   code: string;
+  product_id: string | null;
   product_name: string;
   quantity: number;
   unit: string;
@@ -86,7 +90,6 @@ const DISPOSAL_EMOJI: Record<DisposalCategory, string> = {
   adjustment: "🔧",
 };
 
-const DATE_FILTER_KEY = "eod-panel:date";
 const TRANSFER_TOGGLE_KEY = "eod-panel:include-transfer";
 
 function formatBatchDate(iso: string): string {
@@ -105,7 +108,7 @@ function formatDateLong(iso: string): string {
  * Produk tanpa kategori diberi sort = 999 agar muncul paling akhir.
  */
 function buildProductSortMap(
-  products: Array<{ id: string; category_id: string | null }>,
+  products: Array<{ id: string; sort_order: number; category_id: string | null }>,
   categories: Array<{ id: string; sort: number }>,
 ): Map<string, number> {
   const catSort = new Map<string, number>();
@@ -113,7 +116,10 @@ function buildProductSortMap(
 
   const result = new Map<string, number>();
   for (const p of products) {
-    result.set(p.id, p.category_id ? (catSort.get(p.category_id) ?? 999) : 999);
+    result.set(
+      p.id,
+      p.sort_order ?? (p.category_id ? (catSort.get(p.category_id) ?? 999) : 999),
+    );
   }
   return result;
 }
@@ -129,19 +135,23 @@ function buildWaText(
   const header = `Laporan Stock Abon Gulung Outlet ${outletName}`;
   const dateLine = formatDateLong(date);
 
-  // Urut berdasarkan kategori sort, lalu nama produk
+  // Urut berdasarkan sort_order SKU, lalu nama produk
   const productSort = buildProductSortMap(master.products, master.categories);
-  const sortFn = (a: { product_id: string; name: string }) => {
-    const cat = productSort.get(a.product_id) ?? 999;
-    return `${String(cat).padStart(3, "0")}-${a.name}`;
+  const compareBySortOrder = (
+    a: { product_id?: string | null; name?: string; product_name?: string },
+    b: { product_id?: string | null; name?: string; product_name?: string },
+  ) => {
+    const sortA = a.product_id ? (productSort.get(a.product_id) ?? 999) : 999;
+    const sortB = b.product_id ? (productSort.get(b.product_id) ?? 999) : 999;
+    if (sortA !== sortB) return sortA - sortB;
+    return (a.name ?? a.product_name ?? "").localeCompare(
+      b.name ?? b.product_name ?? "",
+      "id",
+    );
   };
 
-  const sortedSold = [...data.sold].sort((a, b) =>
-    sortFn(a).localeCompare(sortFn(b)),
-  );
-  const sortedStock = [...data.stock_now].sort((a, b) =>
-    sortFn(a).localeCompare(sortFn(b)),
-  );
+  const sortedSold = [...data.sold].sort(compareBySortOrder);
+  const sortedStock = [...data.stock_now].sort(compareBySortOrder);
 
   // ── STOCK TERJUAL ──
   const soldLines =
@@ -154,12 +164,20 @@ function buildWaText(
           .join("\n")
       : "Tidak ada transaksi.";
 
-  const totalSoldQty = sortedSold.reduce(
-    (sum, s) => sum + Number(s.quantity),
-    0,
-  );
-  const totalUnit = sortedSold.length > 0 ? sortedSold[0].unit : "pcs";
-  const totalLine = `Total : (${formatNumber(totalSoldQty)} ${totalUnit})`;
+  const soldTotalsByUnit = new Map<string, number>();
+  for (const s of sortedSold) {
+    soldTotalsByUnit.set(
+      s.unit,
+      (soldTotalsByUnit.get(s.unit) ?? 0) + Number(s.quantity),
+    );
+  }
+  const totalSummary =
+    soldTotalsByUnit.size > 0
+      ? Array.from(soldTotalsByUnit.entries())
+          .map(([unit, qty]) => `${formatNumber(qty)} ${unit}`)
+          .join(", ")
+      : "0 pcs";
+  const totalLine = `Total : (${totalSummary})`;
 
   // ── STOCK UPDATE ──
   const stockLines =
@@ -183,7 +201,9 @@ function buildWaText(
     [DisposalCategory, DisposalItem[]]
   >((cat) => {
     const items = data.disposal?.[cat];
-    return items && items.length > 0 ? [[cat, items]] : [];
+    return items && items.length > 0
+      ? [[cat, [...items].sort(compareBySortOrder)]]
+      : [];
   });
 
   const disposalLines =
@@ -203,9 +223,10 @@ function buildWaText(
       : null;
 
   // ── TRANSFER STOCK ──
+  const sortedTransfers = [...transfers].sort(compareBySortOrder);
   const transferLines =
-    includeTransfer && transfers.length > 0
-      ? transfers
+    includeTransfer && sortedTransfers.length > 0
+      ? sortedTransfers
           .map(
             (t) =>
               `✅ ${t.product_name} : ${formatNumber(Number(t.quantity))} ${t.unit} (${t.from_name} → ${t.to_name})`,
@@ -259,16 +280,13 @@ export function EodPanel({
   );
 
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
+  const toast = useToast();
+  const requestIdRef = useRef(0);
 
   const [outletId, setOutletId] = useState<string>(defaultOutletId);
-  const [date, setDate] = useState<string>(() => {
-    if (typeof window === "undefined") return todayJakartaIso();
-    return window.localStorage.getItem(DATE_FILTER_KEY) ?? todayJakartaIso();
-  });
-  const [includeTransfer, setIncludeTransfer] = useState<boolean>(() => {
-    if (typeof window === "undefined") return true;
-    return window.localStorage.getItem(TRANSFER_TOGGLE_KEY) !== "0";
-  });
+  const [date, setDate] = useState<string>(() => todayJakartaIso());
+  const [includeTransfer, setIncludeTransfer] = useState<boolean>(true);
+  const [filterReady, setFilterReady] = useState(false);
   const [report, setReport] = useState<EodReport | null>(null);
   const [transfers, setTransfers] = useState<TransferLine[]>([]);
   const [loading, setLoading] = useState(false);
@@ -277,65 +295,93 @@ export function EodPanel({
 
   const outlet = outlets.find((o) => o.id === outletId);
 
-  // Persist filter tanggal + toggle transfer
+  // Sync toggle transfer dari localStorage setelah mount (tanggal selalu default hari ini).
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    window.localStorage.setItem(DATE_FILTER_KEY, date);
-  }, [date]);
+    const syncId = window.setTimeout(() => {
+      try {
+        const savedTransfer = window.localStorage.getItem(TRANSFER_TOGGLE_KEY);
+        if (savedTransfer !== null) setIncludeTransfer(savedTransfer !== "0");
+      } catch {
+        /* ignore */
+      }
+      setFilterReady(true);
+    }, 0);
+    return () => window.clearTimeout(syncId);
+  }, []);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (!filterReady || typeof window === "undefined") return;
     window.localStorage.setItem(
       TRANSFER_TOGGLE_KEY,
       includeTransfer ? "1" : "0",
     );
-  }, [includeTransfer]);
+  }, [filterReady, includeTransfer]);
 
   const loadData = useCallback(async () => {
-    if (!outletId || !date) return;
+    if (!outletId || !isValidJakartaDate(date)) {
+      setReport(null);
+      setTransfers([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    const reqId = ++requestIdRef.current;
+    setReport(null);
+    setTransfers([]);
     setLoading(true);
     setError(null);
 
     try {
-      // 1. Fetch EOD report
-      const { data: eodData, error: eodErr } = await supabase.rpc(
-        "fn_eod_report",
-        {
+      const transferRange = jakartaDayRangeIso(date);
+      const [
+        { data: eodData, error: eodErr },
+        { data: transferData, error: transferErr },
+      ] = await Promise.all([
+        supabase.rpc("fn_eod_report", {
           p_location_id: outletId,
           p_date: date,
-        },
-      );
+        }),
+        supabase
+          .from("transfers")
+          .select(
+            `
+          code,
+          status,
+          from_location:locations!transfers_from_location_id_fkey ( name ),
+          to_location:locations!transfers_to_location_id_fkey ( name ),
+          transfer_items (
+            product_id,
+            quantity,
+            received_qty,
+            product:products!transfer_items_product_id_fkey ( name, unit )
+          )
+        `,
+          )
+          .or(`from_location_id.eq.${outletId},to_location_id.eq.${outletId}`)
+          .eq("status", "received")
+          .gte("received_at", transferRange.start)
+          .lt("received_at", transferRange.end)
+          .order("received_at", { ascending: true }),
+      ]);
+
+      if (reqId !== requestIdRef.current) return;
       if (eodErr) {
+        setReport(null);
+        setTransfers([]);
         setError(eodErr.message);
+        setLoading(false);
+        return;
+      }
+      if (transferErr) {
+        setReport(null);
+        setTransfers([]);
+        setError(transferErr.message);
         setLoading(false);
         return;
       }
       setReport(
         (eodData as EodReport) ?? { sold: [], disposal: {}, stock_now: [] },
       );
-
-      // 2. Fetch transfer history — outlet ini sbg pengirim/penerima tgl tsb
-      // Catatan: Supabase FK join mengembalikan array (meski FK tunggal)
-      const transferRange = jakartaDayRangeIso(date);
-      const { data: transferData } = await supabase
-        .from("transfers")
-        .select(
-          `
-          code,
-          status,
-          from_location:locations!transfers_from_location_id_fkey ( name ),
-          to_location:locations!transfers_to_location_id_fkey ( name ),
-          transfer_items (
-            quantity,
-            product:products!transfer_items_product_id_fkey ( name, unit )
-          )
-        `,
-        )
-        .or(`from_location_id.eq.${outletId},to_location_id.eq.${outletId}`)
-        .eq("status", "received")
-        .gte("created_at", transferRange.start)
-        .lt("created_at", transferRange.end)
-        .order("created_at", { ascending: true });
 
       const lines: TransferLine[] = [];
       if (transferData) {
@@ -345,7 +391,9 @@ export function EodPanel({
           from_location: { name: string } | Array<{ name: string }> | null;
           to_location: { name: string } | Array<{ name: string }> | null;
           transfer_items: Array<{
+            product_id: string;
             quantity: number;
+            received_qty: number | null;
             product:
               | { name: string; unit: string }
               | Array<{ name: string; unit: string }>
@@ -362,13 +410,16 @@ export function EodPanel({
           const fromName = fromLocation?.name ?? "";
           const toName = toLocation?.name ?? "";
           for (const item of t.transfer_items) {
+            const qty = Number(item.received_qty ?? item.quantity);
+            if (!Number.isFinite(qty) || qty <= 0) continue;
             const prod = Array.isArray(item.product)
               ? item.product[0]
               : item.product;
             lines.push({
               code: t.code,
+              product_id: item.product_id ?? null,
               product_name: prod?.name ?? "—",
-              quantity: Number(item.quantity),
+              quantity: qty,
               unit: prod?.unit ?? "",
               from_name: fromName,
               to_name: toName,
@@ -379,20 +430,45 @@ export function EodPanel({
       }
       setTransfers(lines);
     } catch (err) {
+      if (reqId !== requestIdRef.current) return;
       setError(String(err));
     }
 
-    setLoading(false);
+    if (reqId === requestIdRef.current) {
+      setLoading(false);
+    }
   }, [supabase, outletId, date]);
 
   useEffect(() => {
+    if (!filterReady) return;
     /* eslint-disable react-hooks/set-state-in-effect */
     void loadData();
     /* eslint-enable react-hooks/set-state-in-effect */
-  }, [loadData]);
+  }, [filterReady, loadData]);
+
+  const productSort = useMemo(
+    () => buildProductSortMap(master.products, master.categories),
+    [master.products, master.categories],
+  );
+  const sortedSoldItems = useMemo(() => {
+    if (!report?.sold) return [];
+    return [...report.sold].sort((a, b) => {
+      const sa = productSort.get(a.product_id) ?? 999;
+      const sb = productSort.get(b.product_id) ?? 999;
+      return sa - sb || a.name.localeCompare(b.name, "id");
+    });
+  }, [report, productSort]);
+  const sortedStockItems = useMemo(() => {
+    if (!report?.stock_now) return [];
+    return [...report.stock_now].sort((a, b) => {
+      const sa = productSort.get(a.product_id) ?? 999;
+      const sb = productSort.get(b.product_id) ?? 999;
+      return sa - sb || a.name.localeCompare(b.name, "id");
+    });
+  }, [report, productSort]);
 
   const text = useMemo(() => {
-    if (!report || !outlet) return "";
+    if (loading || error || !report || !outlet) return "";
     return buildWaText(
       outlet.name,
       date,
@@ -401,7 +477,7 @@ export function EodPanel({
       includeTransfer,
       master,
     );
-  }, [report, outlet, date, transfers, includeTransfer, master]);
+  }, [loading, error, report, outlet, date, transfers, includeTransfer, master]);
 
   const disposalCount = useMemo(() => {
     if (!report?.disposal) return 0;
@@ -411,21 +487,32 @@ export function EodPanel({
     );
   }, [report]);
 
-  const totalSoldQty = useMemo(
-    () => report?.sold.reduce((sum, s) => sum + Number(s.quantity), 0) ?? 0,
-    [report],
-  );
+  const soldTotalsSummary = useMemo(() => {
+    if (!report?.sold || report.sold.length === 0) return "0 pcs";
+    const byUnit = new Map<string, number>();
+    for (const s of report.sold) {
+      byUnit.set(s.unit, (byUnit.get(s.unit) ?? 0) + Number(s.quantity));
+    }
+    return Array.from(byUnit.entries())
+      .map(([unit, qty]) => `${formatNumber(qty)} ${unit}`)
+      .join(", ");
+  }, [report]);
 
   const waUrl = text ? `https://wa.me/?text=${encodeURIComponent(text)}` : "#";
+  const waTooLong = waUrl.length > 2000;
 
   async function handleCopy() {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
       setCopyOk(true);
+      toast.success("Teks disalin ke clipboard");
       setTimeout(() => setCopyOk(false), 1600);
     } catch {
-      /* ignore */
+      toast.error(
+        "Gagal menyalin teks",
+        "Salin teks secara manual dari kotak pratinjau.",
+      );
     }
   }
 
@@ -462,16 +549,11 @@ export function EodPanel({
         </Button>
       </div>
 
-      {/* Checkbox untuk transfer stock */}
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={includeTransfer}
-          onChange={(e) => setIncludeTransfer(e.target.checked)}
-          className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
-        />
-        Sertakan riwayat Transfer stock dalam laporan
-      </label>
+      <Switch
+        checked={includeTransfer}
+        onChange={(e) => setIncludeTransfer(e.currentTarget.checked)}
+        label="Sertakan riwayat Transfer stock dalam laporan"
+      />
 
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
 
@@ -489,20 +571,32 @@ export function EodPanel({
                 href={waUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-disabled={!text}
+                aria-disabled={!text || loading || Boolean(error)}
                 className={cn(
                   "inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90",
-                  !text && "pointer-events-none opacity-60",
+                  (!text || loading || Boolean(error)) &&
+                    "pointer-events-none opacity-60",
                 )}
               >
                 <Share2 className="h-4 w-4" />
                 Bagikan ke WhatsApp
               </a>
-              <Button variant="outline" onClick={handleCopy} disabled={!text}>
+              <Button
+                variant="outline"
+                onClick={handleCopy}
+                disabled={!text || loading || Boolean(error)}
+              >
                 <Copy className="h-4 w-4" />
                 {copyOk ? "Tersalin" : "Salin teks"}
               </Button>
             </div>
+            {waTooLong ? (
+              <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
+                Panjang tautan WhatsApp ({waUrl.length} karakter) melebihi batas
+                aman URL browser. Gunakan tombol <strong>Salin teks</strong>{" "}
+                lalu tempel langsung di WhatsApp agar laporan tidak terpotong.
+              </p>
+            ) : null}
             <p className="text-xs text-muted-foreground">
               Tombol akan membuka WhatsApp; pilih kontak / grup tujuan secara
               manual.
@@ -528,7 +622,7 @@ export function EodPanel({
               ) : (
                 <div className="space-y-2">
                   <ul className="divide-y">
-                    {report.sold.map((s) => (
+                    {sortedSoldItems.map((s) => (
                       <li
                         key={s.product_id}
                         className="flex items-center justify-between py-2 text-sm"
@@ -541,8 +635,7 @@ export function EodPanel({
                     ))}
                   </ul>
                   <div className="border-t pt-2 text-right text-sm font-semibold">
-                    Total : ({formatNumber(totalSoldQty)}{" "}
-                    {report.sold.length > 0 ? report.sold[0].unit : "box/pcs"})
+                    Total : ({soldTotalsSummary})
                   </div>
                 </div>
               )}
@@ -568,13 +661,18 @@ export function EodPanel({
                   {DISPOSAL_ORDER.map((cat) => {
                     const items = report?.disposal?.[cat] ?? [];
                     if (items.length === 0) return null;
+                    const sortedItems = [...items].sort((a, b) => {
+                      const sa = productSort.get(a.product_id) ?? 999;
+                      const sb = productSort.get(b.product_id) ?? 999;
+                      return sa - sb || a.name.localeCompare(b.name, "id");
+                    });
                     return (
                       <li key={cat}>
                         <div className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                           {DISPOSAL_EMOJI[cat]} {DISPOSAL_LABEL[cat]}
                         </div>
                         <ul className="mt-1 divide-y">
-                          {items.map((i) => (
+                          {sortedItems.map((i) => (
                             <li
                               key={`${cat}-${i.product_id}`}
                               className="flex items-center justify-between py-1.5 text-sm"
@@ -608,7 +706,7 @@ export function EodPanel({
                 <p className="text-sm text-muted-foreground">Stok kosong.</p>
               ) : (
                 <ul className="space-y-3">
-                  {report.stock_now.map((s) => (
+                  {sortedStockItems.map((s) => (
                     <li key={s.product_id}>
                       <div className="flex items-center justify-between text-sm">
                         <span className="font-medium">✅ {s.name}</span>

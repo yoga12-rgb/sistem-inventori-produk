@@ -9,11 +9,11 @@ import {
   useState,
 } from "react";
 import { useActionState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Minus, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/form-field";
-import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { SearchSelect } from "@/components/ui/search-select";
 import { Textarea } from "@/components/ui/textarea";
 import { formatDate, formatNumber } from "@/lib/format";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -45,9 +45,11 @@ const initialState: CreateTransferState = { ok: false };
 
 export function TransferCreateForm({
   allowedFromIds,
+  isAdmin,
   defaultFromId,
 }: {
   allowedFromIds: string[];
+  isAdmin: boolean;
   defaultFromId: string | null;
 }) {
   const master = useMasterData();
@@ -194,7 +196,13 @@ export function TransferCreateForm({
             id="from_location_id"
             name="from_location_id"
             value={fromId}
-            onChange={(e) => setFromId(e.currentTarget.value)}
+            onChange={(e) => {
+              const nextFrom = e.currentTarget.value;
+              setFromId(nextFrom);
+              if (nextFrom === toId) {
+                setToId("");
+              }
+            }}
             required
           >
             <option value="" disabled>
@@ -238,13 +246,16 @@ export function TransferCreateForm({
           <Select
             id="mode"
             name="mode"
-            value={mode}
+            value={isAdmin ? mode : "two_way"}
             onChange={(e) =>
               setMode(e.currentTarget.value as "one_way" | "two_way")
             }
+            disabled={!isAdmin}
           >
             <option value="two_way">Two-way (perlu konfirmasi)</option>
-            <option value="one_way">One-way (langsung)</option>
+            {isAdmin ? (
+              <option value="one_way">One-way (langsung)</option>
+            ) : null}
           </Select>
         </FormField>
       </div>
@@ -290,19 +301,23 @@ export function TransferCreateForm({
               const batch = row.source_batch_id
                 ? batchById.get(row.source_batch_id)
                 : undefined;
+              const maxQty = batch ? Number(batch.remaining_qty) : null;
+              const qtyNum = Math.floor(Number(row.quantity) || 0);
               return (
                 <div
                   key={row.uid}
-                  className="grid gap-3 rounded-lg border bg-background/50 p-3 sm:grid-cols-[1fr_160px_auto] sm:items-start"
+                  className="grid gap-3 rounded-lg border bg-background/50 p-3 sm:grid-cols-[1fr_auto_auto] sm:items-start"
                 >
                   <FormField
                     label={`Batch ${idx + 1}`}
                     htmlFor={`batch-${row.uid}`}
                     error={clientErrors[idx] ?? undefined}
                   >
-                    <Select
+                    <SearchSelect
                       id={`batch-${row.uid}`}
                       value={row.source_batch_id}
+                      placeholder="Pilih batch"
+                      searchPlaceholder="Cari SKU, produk, atau tanggal…"
                       onChange={(e) =>
                         updateRow(row.uid, {
                           source_batch_id: e.currentTarget.value,
@@ -319,24 +334,74 @@ export function TransferCreateForm({
                             : ""}
                         </option>
                       ))}
-                    </Select>
+                    </SearchSelect>
                   </FormField>
 
                   <FormField
                     label={`Qty${batch?.product?.unit ? ` (${batch.product.unit})` : ""}`}
                     htmlFor={`qty-${row.uid}`}
                   >
-                    <Input
-                      id={`qty-${row.uid}`}
-                      type="number"
-                      min={1}
-                      step="1"
-                      inputMode="numeric"
-                      value={row.quantity}
-                      onChange={(e) =>
-                        updateRow(row.uid, { quantity: e.currentTarget.value })
-                      }
-                    />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="inline-flex items-center rounded-md border bg-background">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = Math.max(1, qtyNum - 1);
+                            updateRow(row.uid, { quantity: String(next) });
+                          }}
+                          disabled={qtyNum <= 1}
+                          className="grid h-11 w-11 place-items-center active:bg-accent disabled:opacity-40"
+                          aria-label={`Kurangi qty baris ${idx + 1}`}
+                        >
+                          <Minus className="h-4 w-4" />
+                        </button>
+                        <input
+                          id={`qty-${row.uid}`}
+                          type="number"
+                          min={1}
+                          max={maxQty ?? undefined}
+                          step="1"
+                          inputMode="numeric"
+                          value={row.quantity}
+                          onChange={(e) =>
+                            updateRow(row.uid, {
+                              quantity: e.currentTarget.value,
+                            })
+                          }
+                          className="h-11 w-16 border-x bg-transparent text-center text-base tabular-nums focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rawNext = Math.max(0, qtyNum) + 1;
+                            const next =
+                              maxQty !== null
+                                ? Math.min(maxQty, rawNext)
+                                : rawNext;
+                            updateRow(row.uid, { quantity: String(next) });
+                          }}
+                          disabled={maxQty !== null && qtyNum >= maxQty}
+                          className="grid h-11 w-11 place-items-center active:bg-accent disabled:opacity-40"
+                          aria-label={`Tambah qty baris ${idx + 1}`}
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      </div>
+                      {maxQty !== null && maxQty > 0 ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            updateRow(row.uid, { quantity: String(maxQty) })
+                          }
+                          disabled={qtyNum === maxQty}
+                          className="h-11 px-2.5 text-xs"
+                        >
+                          Max ({formatNumber(maxQty)})
+                        </Button>
+                      ) : null}
+                    </div>
                   </FormField>
 
                   <Button
@@ -346,7 +411,7 @@ export function TransferCreateForm({
                     onClick={() => removeRow(row.uid)}
                     disabled={items.length === 1}
                     aria-label="Hapus baris"
-                    className="sm:mt-7"
+                    className="h-11 w-11 sm:mt-6"
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>

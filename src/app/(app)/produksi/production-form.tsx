@@ -2,12 +2,16 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useActionState } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Minus, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { SearchSelect } from "@/components/ui/search-select";
 import { FormField } from "@/components/ui/form-field";
+import {
+  formatJakartaDateTimeLocal,
+  parseJakartaDateTimeToIso,
+} from "@/lib/format";
 import { recordProductionBatchAction } from "./actions";
 import type { ProductionFormState } from "./state";
 
@@ -34,31 +38,37 @@ type LineItem = {
 
 const initialState: ProductionFormState = { ok: false };
 
-function toLocalInput(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-/** Tambah jam ke datetime-local string. */
 function addHoursLocal(input: string, hours: number): string {
-  const d = new Date(input);
-  if (Number.isNaN(d.getTime())) return "";
-  d.setTime(d.getTime() + hours * 60 * 60 * 1000);
-  return toLocalInput(d);
+  const iso = parseJakartaDateTimeToIso(input);
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  return formatJakartaDateTimeLocal(new Date(ms + hours * 60 * 60 * 1000));
 }
 
 function isValidDateInput(value: string): boolean {
-  return Number.isFinite(new Date(value).getTime());
+  return parseJakartaDateTimeToIso(value) !== null;
+}
+
+function getKitchenStepForSku(sku?: string): number {
+  const code = sku?.trim().toUpperCase() ?? "";
+  if (["SO", "SP", "AO", "AP"].includes(code)) return 4;
+  if (["SOM", "SPM", "AOM", "APM", "BK", "BC", "BD"].includes(code)) return 8;
+  if (code === "DS") return 5;
+  if (code === "DSM") return 10;
+  return 10;
 }
 
 export function ProductionForm({
   products,
   centralKitchens,
   defaultLocationId,
+  initialItems,
 }: {
   products: Product[];
   centralKitchens: Location[];
   defaultLocationId: string;
+  initialItems?: Array<{ product_id: string; quantity: number }>;
 }) {
   const [state, action, pending] = useActionState(
     recordProductionBatchAction,
@@ -85,25 +95,45 @@ export function ProductionForm({
     [nextUid],
   );
 
-  const [producedAt, setProducedAt] = useState<string>(
-    toLocalInput(new Date()),
+  const [producedAt, setProducedAt] = useState<string>(() =>
+    formatJakartaDateTimeLocal(),
   );
-  const [items, setItems] = useState<LineItem[]>(() => [
-    {
-      uid: `${idPrefix}-0`,
-      product_id: "",
-      quantity: "",
-      expires_at: "",
-      expires_touched: false,
-    },
-  ]);
+  const [items, setItems] = useState<LineItem[]>(() => {
+    if (initialItems && initialItems.length > 0) {
+      const baseProduced = formatJakartaDateTimeLocal();
+      const byId = new Map(products.map((p) => [p.id, p]));
+      return initialItems.map((it, idx) => {
+        const p = byId.get(it.product_id);
+        const expiresAt =
+          p?.is_perishable && p.default_shelf_life_hours
+            ? addHoursLocal(baseProduced, p.default_shelf_life_hours)
+            : "";
+        return {
+          uid: `${idPrefix}-init-${idx}`,
+          product_id: it.product_id,
+          quantity: String(it.quantity),
+          expires_at: expiresAt,
+          expires_touched: false,
+        };
+      });
+    }
+    return [
+      {
+        uid: `${idPrefix}-0`,
+        product_id: "",
+        quantity: "",
+        expires_at: "",
+        expires_touched: false,
+      },
+    ];
+  });
 
   // Reset form setelah server action sukses.
   useEffect(() => {
     if (!state.ok) return;
     formRef.current?.reset();
     /* eslint-disable react-hooks/set-state-in-effect */
-    setProducedAt(toLocalInput(new Date()));
+    setProducedAt(formatJakartaDateTimeLocal());
     setItems([makeEmptyRow()]);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [state, makeEmptyRow]);
@@ -156,16 +186,15 @@ export function ProductionForm({
         const next: LineItem = {
           ...row,
           product_id: productId,
+          expires_touched: false,
         };
-        if (!row.expires_touched) {
-          if (p?.is_perishable && p.default_shelf_life_hours) {
-            next.expires_at = addHoursLocal(
-              producedAt,
-              p.default_shelf_life_hours,
-            );
-          } else {
-            next.expires_at = "";
-          }
+        if (p?.is_perishable && p.default_shelf_life_hours) {
+          next.expires_at = addHoursLocal(
+            producedAt,
+            p.default_shelf_life_hours,
+          );
+        } else {
+          next.expires_at = "";
         }
         return next;
       }),
@@ -173,6 +202,7 @@ export function ProductionForm({
   };
 
   // Validasi per baris.
+  const producedIso = parseJakartaDateTimeToIso(producedAt);
   const rowsInfo = items.map((row) => {
     const product = row.product_id
       ? productById.get(row.product_id)
@@ -189,7 +219,12 @@ export function ProductionForm({
     ) {
       error = "Expiry wajib diisi (produk tanpa default shelf life)";
     } else if (product?.is_perishable && row.expires_at) {
-      if (!isValidDateInput(row.expires_at)) error = "Expiry tidak valid";
+      const expIso = parseJakartaDateTimeToIso(row.expires_at);
+      if (!expIso) {
+        error = "Expiry tidak valid";
+      } else if (producedIso && Date.parse(expIso) <= Date.parse(producedIso)) {
+        error = "Expiry harus lebih lambat dari waktu produksi";
+      }
     }
     return { product, error };
   });
@@ -216,7 +251,7 @@ export function ProductionForm({
             product?.is_perishable &&
             i.expires_at &&
             isValidDateInput(i.expires_at)
-              ? new Date(i.expires_at).toISOString()
+              ? parseJakartaDateTimeToIso(i.expires_at)
               : null,
         };
       }),
@@ -296,10 +331,13 @@ export function ProductionForm({
                 : "Wajib diisi (produk tanpa default)"
               : "Tidak berlaku untuk non-perishable";
 
+            const qtyNum = Math.max(0, Math.floor(Number(row.quantity) || 0));
+            const kitchenStep = getKitchenStepForSku(product?.sku);
+
             return (
               <div
                 key={row.uid}
-                className="grid gap-2.5 rounded-lg border bg-background/50 p-2.5 sm:grid-cols-[2fr_120px_1fr_auto] sm:items-start"
+                className="grid gap-2.5 rounded-lg border bg-background/50 p-2.5 sm:grid-cols-[2fr_auto_1fr_auto] sm:items-start"
               >
                 <FormField
                   label={`Produk ${idx + 1}`}
@@ -331,17 +369,60 @@ export function ProductionForm({
                   label={`Qty${product?.unit ? ` (${product.unit})` : ""}`}
                   htmlFor={`qty-${row.uid}`}
                 >
-                  <Input
-                    id={`qty-${row.uid}`}
-                    type="number"
-                    min={1}
-                    step="1"
-                    inputMode="numeric"
-                    value={row.quantity}
-                    onChange={(e) =>
-                      updateRow(row.uid, { quantity: e.currentTarget.value })
-                    }
-                  />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="inline-flex items-center rounded-md border bg-background">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = Math.max(1, qtyNum - 1);
+                          updateRow(row.uid, { quantity: String(next) });
+                        }}
+                        disabled={qtyNum <= 1}
+                        className="grid h-11 w-11 place-items-center active:bg-accent disabled:opacity-40"
+                        aria-label={`Kurangi qty baris ${idx + 1}`}
+                      >
+                        <Minus className="h-4 w-4" />
+                      </button>
+                      <input
+                        id={`qty-${row.uid}`}
+                        type="number"
+                        min={1}
+                        step="1"
+                        inputMode="numeric"
+                        value={row.quantity}
+                        onChange={(e) =>
+                          updateRow(row.uid, {
+                            quantity: e.currentTarget.value,
+                          })
+                        }
+                        className="h-11 w-16 border-x bg-transparent text-center text-base tabular-nums focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = Math.max(0, qtyNum) + 1;
+                          updateRow(row.uid, { quantity: String(next) });
+                        }}
+                        className="grid h-11 w-11 place-items-center active:bg-accent"
+                        aria-label={`Tambah qty baris ${idx + 1}`}
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const next = Math.max(0, qtyNum) + kitchenStep;
+                        updateRow(row.uid, { quantity: String(next) });
+                      }}
+                      title={`Tambah 1 kelipatan resep/loyang (+${kitchenStep})`}
+                      className="h-11 px-2.5 text-xs font-semibold tabular-nums"
+                    >
+                      +{kitchenStep}
+                    </Button>
+                  </div>
                 </FormField>
 
                 <FormField
@@ -370,7 +451,7 @@ export function ProductionForm({
                   onClick={() => removeRow(row.uid)}
                   disabled={items.length === 1}
                   aria-label="Hapus baris"
-                  className="sm:mt-7"
+                  className="h-11 w-11 sm:mt-6"
                 >
                   <Trash2 className="h-4 w-4" />
                 </Button>

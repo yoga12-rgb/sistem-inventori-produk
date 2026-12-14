@@ -24,8 +24,7 @@ export default async function AppLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const user = await requireUser();
-  const cookieStore = await cookies();
+  const [user, cookieStore] = await Promise.all([requireUser(), cookies()]);
   const sidebarCollapsed =
     cookieStore.get("sidebar:collapsed")?.value === "1";
 

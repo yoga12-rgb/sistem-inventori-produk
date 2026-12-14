@@ -97,11 +97,12 @@ const NOTIFY_TEMPLATES: Record<
  */
 export function TransferNotifier({
   myOutletId,
-  myUserId,
+  myUserId: _myUserId,
 }: {
   myOutletId: string;
   myUserId: string;
 }) {
+  void _myUserId;
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
   const router = useRouter();
   const toast = useToast();
@@ -175,6 +176,9 @@ export function TransferNotifier({
       return null;
     }
 
+    let inboxSubscribed = false;
+    let outboxSubscribed = false;
+
     // -------- 1. Realtime channels ----------------------------------
     const inboxChannel = publicEnv.supabaseRealtimeEnabled
       ? supabase
@@ -214,7 +218,9 @@ export function TransferNotifier({
               if (kind) notify(t, kind);
             },
           )
-          .subscribe()
+          .subscribe((status) => {
+            inboxSubscribed = status === "SUBSCRIBED";
+          })
       : null;
 
     const outboxChannel = publicEnv.supabaseRealtimeEnabled
@@ -238,16 +244,43 @@ export function TransferNotifier({
               if (kind) notify(t, kind);
             },
           )
-          .subscribe()
+          .subscribe((status) => {
+            outboxSubscribed = status === "SUBSCRIBED";
+          })
       : null;
 
     // -------- 2. Polling fallback -----------------------------------
-    let lastSeenAt = new Date().toISOString();
+    const initialWatermark = new Date().toISOString();
+    let incomingLastSeenAt = initialWatermark;
+    let outgoingLastSeenAt = initialWatermark;
     // Lacak status sebelumnya per transfer ID untuk mendeteksi perubahan
-    // ke cancelled/rejected (yang tidak punya kolom timestamp khusus).
-    const prevStatus = new Map<string, string>();
+    // ke received/cancelled/rejected.
+    const prevStatus = new Map<string, TransferStatus>();
+    let prevStatusSeeded = false;
+
+    async function seedOutgoingStatuses() {
+      const { data } = await supabase
+        .from("transfers")
+        .select("id, status")
+        .eq("from_location_id", myOutletId)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      for (const row of (data ?? []) as Array<{
+        id: string;
+        status: TransferStatus;
+      }>) {
+        prevStatus.set(row.id, row.status);
+      }
+      prevStatusSeeded = true;
+    }
+
+    if (!publicEnv.supabaseRealtimeEnabled) {
+      void seedOutgoingStatuses();
+    }
 
     async function pollDirection(direction: Direction) {
+      const watermark =
+        direction === "incoming" ? incomingLastSeenAt : outgoingLastSeenAt;
       const filter =
         direction === "incoming"
           ? {
@@ -270,67 +303,82 @@ export function TransferNotifier({
         q = q.eq(k, v);
       }
 
-      // Geser apa yang baru: bandingkan watermark ke kolom yang relevan
-      // per status, lalu klasifikasikan event-nya.
       q = q
         .or(
           [
-            `created_at.gt.${lastSeenAt}`,
-            `shipped_at.gt.${lastSeenAt}`,
-            `received_at.gt.${lastSeenAt}`,
+            `created_at.gt.${watermark}`,
+            `shipped_at.gt.${watermark}`,
+            `received_at.gt.${watermark}`,
           ].join(","),
         )
         .limit(20);
 
       const { data, error } = await q;
-      if (error || !data) return;
+      if (!error && data) {
+        const watermarkMs = Date.parse(watermark);
+        let nextWatermark = watermark;
+        let nextWatermarkMs = watermarkMs;
+        const isAfter = (iso: string | null, refMs: number) => {
+          if (!iso) return false;
+          const ms = Date.parse(iso);
+          return Number.isFinite(ms) && Number.isFinite(refMs)
+            ? ms > refMs
+            : iso > watermark;
+        };
 
-      for (const row of data as TransferRow[]) {
+        for (const row of data as TransferRow[]) {
+          if (direction === "incoming") {
+            if (isAfter(row.created_at, watermarkMs) && row.status === "pending") {
+              notify(row, "incoming_new");
+            } else if (
+              row.shipped_at &&
+              isAfter(row.shipped_at, watermarkMs) &&
+              row.status === "in_transit"
+            ) {
+              notify(row, "incoming_shipped");
+            }
+          } else {
+            if (row.received_at && isAfter(row.received_at, watermarkMs)) {
+              if (row.status === "received") notify(row, "outgoing_received");
+            }
+          }
+          for (const ts of [row.created_at, row.shipped_at, row.received_at]) {
+            if (!ts) continue;
+            const ms = Date.parse(ts);
+            if (Number.isFinite(ms) && (!Number.isFinite(nextWatermarkMs) || ms > nextWatermarkMs)) {
+              nextWatermark = ts;
+              nextWatermarkMs = ms;
+            }
+          }
+        }
         if (direction === "incoming") {
-          if (row.created_at > lastSeenAt && row.status === "pending") {
-            notify(row, "incoming_new");
-          } else if (
-            row.shipped_at &&
-            row.shipped_at > lastSeenAt &&
-            row.status === "in_transit"
-          ) {
-            notify(row, "incoming_shipped");
-          }
+          incomingLastSeenAt = nextWatermark;
         } else {
-          if (row.received_at && row.received_at > lastSeenAt) {
-            if (row.status === "received") notify(row, "outgoing_received");
-          }
+          outgoingLastSeenAt = nextWatermark;
         }
       }
 
-      // Geser watermark.
-      for (const row of data as TransferRow[]) {
-        if (row.created_at > lastSeenAt) lastSeenAt = row.created_at;
-        if (row.shipped_at && row.shipped_at > lastSeenAt) {
-          lastSeenAt = row.shipped_at;
-        }
-        if (row.received_at && row.received_at > lastSeenAt) {
-          lastSeenAt = row.received_at;
-        }
-      }
-
-      // Deteksi perubahan ke cancelled/rejected via status diff.
-      // Ambil semua transfer outgoing (tidak dibatasi watermark) untuk
-      // membandingkan status saat ini dengan status sebelumnya.
+      // Deteksi perubahan status outgoing (termasuk rejected/cancelled yang
+      // tidak punya kolom timestamp khusus).
       if (direction === "outgoing") {
+        if (!prevStatusSeeded) {
+          await seedOutgoingStatuses();
+          return;
+        }
         const { data: allOutgoing } = await supabase
           .from("transfers")
           .select(
             "id, code, mode, status, from_location_id, to_location_id, created_at, shipped_at, received_at",
           )
           .eq("from_location_id", myOutletId)
-          .in("status", ["received", "rejected", "cancelled"])
-          .limit(50);
+          .order("created_at", { ascending: false })
+          .limit(100);
 
         for (const row of (allOutgoing ?? []) as TransferRow[]) {
           const before = prevStatus.get(row.id);
           if (before && before !== row.status) {
-            if (row.status === "rejected") notify(row, "outgoing_rejected");
+            if (row.status === "received") notify(row, "outgoing_received");
+            else if (row.status === "rejected") notify(row, "outgoing_rejected");
             else if (row.status === "cancelled")
               notify(row, "outgoing_cancelled");
           }
@@ -340,6 +388,13 @@ export function TransferNotifier({
     }
 
     async function poll() {
+      if (
+        publicEnv.supabaseRealtimeEnabled &&
+        inboxSubscribed &&
+        outboxSubscribed
+      ) {
+        return;
+      }
       await Promise.all([pollDirection("incoming"), pollDirection("outgoing")]);
     }
 
@@ -350,7 +405,7 @@ export function TransferNotifier({
       if (outboxChannel) void supabase.removeChannel(outboxChannel);
       clearInterval(pollTimer);
     };
-  }, [supabase, myOutletId, myUserId]);
+  }, [supabase, myOutletId]);
 
   return null;
 }

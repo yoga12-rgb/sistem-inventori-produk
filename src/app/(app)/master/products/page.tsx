@@ -17,10 +17,11 @@ export default async function ProductsPage() {
       `
         id, sku, name, unit, category_id,
         is_perishable, default_shelf_life_hours,
-        expiry_warning_hours, expiry_discount_percent, is_active,
+        expiry_warning_hours, expiry_discount_percent, min_stock, sort_order, is_active,
         category:product_categories(id, name, icon, color)
       `,
     )
+    .order("sort_order", { ascending: true })
     .order("name", { ascending: true });
 
   const products = ((prodData ?? []) as unknown as Product[]).map((p) => ({

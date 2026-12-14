@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
+import { z } from "zod";
 import { Badge } from "@/components/ui/badge";
 import {
   Card,
@@ -70,8 +71,8 @@ type Detail = {
 export default async function TransferDetailPage({
   params,
 }: PageProps<"/transfer/[id]">) {
-  const me = await requireUser();
-  const { id } = await params;
+  const [me, { id }] = await Promise.all([requireUser(), params]);
+  if (!z.string().uuid().safeParse(id).success) notFound();
   const supabase = await createSupabaseServerClient();
 
   const { data, error } = await supabase
@@ -302,6 +303,10 @@ export default async function TransferDetailPage({
                       <TableCell className="text-sm">
                         {it.destination_batch ? (
                           <Badge variant="success">Sudah dibuat</Badge>
+                        ) : t.status === "cancelled" ||
+                          t.status === "rejected" ||
+                          t.status === "received" ? (
+                          <span className="text-muted-foreground">—</span>
                         ) : (
                           <span className="text-muted-foreground">
                             Menunggu

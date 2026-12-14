@@ -183,7 +183,7 @@ function ToastViewport({
     <div
       role="region"
       aria-label="Notifikasi"
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-[60] flex flex-col items-center gap-2 px-4 pb-4 sm:bottom-4 sm:right-4 sm:left-auto sm:items-end"
+      className="pointer-events-none fixed inset-x-0 bottom-16 z-[60] flex flex-col items-center gap-2 px-4 pb-4 sm:right-4 sm:left-auto sm:items-end lg:bottom-4"
       style={{ paddingBottom: "max(env(safe-area-inset-bottom), 1rem)" }}
     >
       {toasts.map((t) => (

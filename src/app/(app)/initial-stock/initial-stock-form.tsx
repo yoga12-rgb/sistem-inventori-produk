@@ -4,7 +4,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useMemo,
   useRef,
   useState,
   useActionState,
@@ -18,8 +17,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { FormField } from "@/components/ui/form-field";
 import { recordInitialStockAction } from "./actions";
 import type { InitialStockState } from "./actions";
-import type { MasterProduct, MasterLocation } from "@/lib/master-data";
-import { todayJakartaIso } from "@/lib/format";
+import { useMasterData } from "@/components/master-data-provider";
+import {
+  formatJakartaDateTimeLocal,
+  parseJakartaDateTimeToIso,
+  todayJakartaIso,
+} from "@/lib/format";
 
 type LineItem = {
   uid: string;
@@ -37,10 +40,6 @@ function toLocalDate(d: Date): string {
   return todayJakartaIso(d);
 }
 
-function localDateStartIso(date: string): string {
-  return new Date(`${date}T00:00:00+07:00`).toISOString();
-}
-
 function createEmptyRow(uid: string, locationId: string): LineItem {
   return {
     uid,
@@ -53,28 +52,21 @@ function createEmptyRow(uid: string, locationId: string): LineItem {
   };
 }
 
-function toLocalInput(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-/** Tambah jam ke datetime-local string. */
+/** Tambah jam ke datetime-local string secara deterministik di WIB. */
 function addHoursLocal(input: string, hours: number): string {
-  const d = new Date(input);
-  if (Number.isNaN(d.getTime())) return "";
-  d.setTime(d.getTime() + hours * 60 * 60 * 1000);
-  return toLocalInput(d);
+  const iso = parseJakartaDateTimeToIso(input);
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  return formatJakartaDateTimeLocal(new Date(ms + hours * 60 * 60 * 1000));
 }
 
 export function InitialStockForm({
-  products,
-  locations,
   defaultLocationId,
 }: {
-  products: MasterProduct[];
-  locations: MasterLocation[];
   defaultLocationId: string;
 }) {
+  const { products, locations, productById } = useMasterData();
   const [state, action, pending] = useActionState(
     recordInitialStockAction,
     initialState,
@@ -96,22 +88,19 @@ export function InitialStockForm({
   const [items, setItems] = useState<LineItem[]>(() => [
     createEmptyRow(`${idPrefix}-0`, defaultLocationId),
   ]);
+  const prevStateRef = useRef(state);
 
-  // Reset form setelah server action sukses.
+  // Reset form setelah server action sukses (deteksi referensi state baru).
   useEffect(() => {
+    if (prevStateRef.current === state) return;
+    prevStateRef.current = state;
     if (!state.ok) return;
     formRef.current?.reset();
     const resetId = window.setTimeout(() => {
       setItems([makeEmptyRow(nextUid())]);
     }, 0);
     return () => window.clearTimeout(resetId);
-  }, [state.ok, makeEmptyRow, nextUid]);
-
-  const productById = useMemo(() => {
-    const map = new Map<string, MasterProduct>();
-    for (const p of products) map.set(p.id, p);
-    return map;
-  }, [products]);
+  }, [state, makeEmptyRow, nextUid]);
 
   const addRow = () => setItems((prev) => [...prev, makeEmptyRow(nextUid())]);
 
@@ -143,13 +132,14 @@ export function InitialStockForm({
         if (row.uid !== uid) return row;
         const p = productById.get(productId);
         const next: LineItem = { ...row, product_id: productId };
-        // Auto-fill expires_at based on produced_at + shelf life
         if (p?.is_perishable && p.default_shelf_life_hours && row.produced_at) {
           const prodInput = `${row.produced_at}T00:00`;
           next.expires_at = addHoursLocal(
             prodInput,
             p.default_shelf_life_hours,
           );
+        } else {
+          next.expires_at = "";
         }
         return next;
       }),
@@ -162,13 +152,14 @@ export function InitialStockForm({
         if (row.uid !== uid) return row;
         const p = row.product_id ? productById.get(row.product_id) : undefined;
         const next: LineItem = { ...row, produced_at: value };
-        // Re-compute expires_at
         if (p?.is_perishable && p.default_shelf_life_hours && value) {
           const prodInput = `${value}T00:00`;
           next.expires_at = addHoursLocal(
             prodInput,
             p.default_shelf_life_hours,
           );
+        } else if (!p?.is_perishable) {
+          next.expires_at = "";
         }
         return next;
       }),
@@ -182,18 +173,28 @@ export function InitialStockForm({
       : undefined;
     const qty = Number(row.quantity);
     let error: string | null = null;
+    const producedIso = row.produced_at
+      ? parseJakartaDateTimeToIso(row.produced_at)
+      : null;
     if (!row.location_id) error = "Pilih lokasi";
     else if (!row.product_id) error = "Pilih produk";
     else if (!Number.isFinite(qty) || qty <= 0) error = "Qty min. 1";
     else if (!Number.isInteger(qty)) error = "Qty harus bilangan bulat";
-    else if (product?.is_perishable && !row.produced_at) {
-      error = "Tanggal produksi wajib diisi untuk perishable";
+    else if (product?.is_perishable && !producedIso) {
+      error = "Tanggal produksi wajib diisi dan valid untuk perishable";
     } else if (
       product?.is_perishable &&
       !product.default_shelf_life_hours &&
       !row.expires_at
     ) {
       error = "Expiry wajib diisi (produk tanpa default shelf life)";
+    } else if (product?.is_perishable && row.expires_at) {
+      const expIso = parseJakartaDateTimeToIso(row.expires_at);
+      if (!expIso) {
+        error = "Tanggal kedaluwarsa tidak valid";
+      } else if (producedIso && Date.parse(expIso) <= Date.parse(producedIso)) {
+        error = "Kedaluwarsa harus setelah tanggal produksi";
+      }
     }
     return { product, error };
   });
@@ -205,20 +206,22 @@ export function InitialStockForm({
       .filter((i) => i.product_id && Number(i.quantity) > 0)
       .map((i) => {
         const product = productById.get(i.product_id);
+        const producedIso =
+          product?.is_perishable && i.produced_at
+            ? parseJakartaDateTimeToIso(i.produced_at)
+            : product?.is_perishable
+              ? parseJakartaDateTimeToIso(todayJakartaIso())
+              : null;
+        const expiresIso =
+          product?.is_perishable && i.expires_at
+            ? parseJakartaDateTimeToIso(i.expires_at)
+            : null;
         return {
           location_id: i.location_id,
           product_id: i.product_id,
           quantity: Number(i.quantity),
-          produced_at:
-            product?.is_perishable && i.produced_at
-              ? localDateStartIso(i.produced_at)
-              : product?.is_perishable
-                ? localDateStartIso(todayJakartaIso())
-                : null,
-          expires_at:
-            product?.is_perishable && i.expires_at
-              ? new Date(i.expires_at).toISOString()
-              : null,
+          produced_at: producedIso,
+          expires_at: expiresIso,
           notes: i.notes.trim() || null,
         };
       }),

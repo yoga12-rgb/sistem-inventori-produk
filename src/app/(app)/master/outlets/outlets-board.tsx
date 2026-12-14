@@ -49,6 +49,7 @@ export function OutletsBoard({ outlets }: { outlets: Outlet[] }) {
     <ViewportTable
       rows={filtered}
       columns={columns}
+      resetKey={`${query}:${type}:${status}`}
       getRowKey={(o) => o.id}
       empty={
         <div className="py-10 text-center text-sm text-muted-foreground">

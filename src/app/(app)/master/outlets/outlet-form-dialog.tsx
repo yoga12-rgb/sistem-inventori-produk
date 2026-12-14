@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useActionState } from "react";
+import { useState, useTransition } from "react";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -37,21 +36,35 @@ export function OutletFormDialog({
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const [state, action, pending] = useActionState(
-    saveOutletAction,
-    initialState,
-  );
+  const [state, setState] = useState<OutletFormState>(initialState);
+  const [pending, startTransition] = useTransition();
 
-  useEffect(() => {
-    if (state.ok) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setOpen(false);
-    }
-  }, [state]);
+  const handleOpen = () => {
+    setState(initialState);
+    setOpen(true);
+  };
+
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const fd = new FormData(form);
+    startTransition(async () => {
+      try {
+        const nextState = await saveOutletAction(state, fd);
+        setState(nextState);
+        if (nextState.ok) {
+          form.reset();
+          setOpen(false);
+        }
+      } catch {
+        setState({ ok: false, message: "Koneksi bermasalah saat menyimpan." });
+      }
+    });
+  };
 
   return (
     <>
-      <Button variant={variant} size={size} onClick={() => setOpen(true)}>
+      <Button variant={variant} size={size} onClick={handleOpen}>
         {children}
       </Button>
       <Modal
@@ -64,7 +77,7 @@ export function OutletFormDialog({
             : "Buat Central Pastry atau cabang baru."
         }
       >
-        <form action={action} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
           {outlet ? <input type="hidden" name="id" value={outlet.id} /> : null}
 
           <div className="grid gap-4 sm:grid-cols-2">

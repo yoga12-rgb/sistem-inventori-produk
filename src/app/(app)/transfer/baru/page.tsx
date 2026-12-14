@@ -37,6 +37,7 @@ export default async function NewTransferPage() {
         <CardContent>
           <TransferCreateForm
             allowedFromIds={allowedFrom.map((l) => l.id)}
+            isAdmin={isAdmin}
             defaultFromId={
               allowedFrom.find((l) => l.id === me.profile?.outlet_id)?.id ??
               allowedFrom[0]?.id ??

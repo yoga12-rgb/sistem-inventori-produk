@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { Package } from "lucide-react";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StockBoard } from "./stock-board";
@@ -23,7 +24,13 @@ export default async function StokPage() {
 
   return (
     <div className="space-y-6">
-      <StockBoard defaultLocationId={me.profile?.outlet_id ?? null} />
+      <Suspense fallback={null}>
+        <StockBoard
+          defaultLocationId={me.profile?.outlet_id ?? null}
+          role={me.profile?.role ?? "cashier"}
+          myOutletId={me.profile?.outlet_id ?? null}
+        />
+      </Suspense>
     </div>
   );
 }

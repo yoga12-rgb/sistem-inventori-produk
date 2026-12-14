@@ -85,6 +85,7 @@ export function TransferBoard({
     <ViewportTable
       rows={rows}
       columns={columns}
+      resetKey={`${box}:${rows.length}:${rows[0]?.id ?? ""}`}
       getRowKey={(r) => r.id}
       empty={
         <EmptyState

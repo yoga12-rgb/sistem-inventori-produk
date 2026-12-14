@@ -1,4 +1,4 @@
-﻿# Business Logic
+# Business Logic
 
 ## 1. Produksi, Pemasukan Stok & Initial Stock
 
@@ -35,8 +35,7 @@ function deduct(product_id, location_id, qty, override_batch_id?):
     insert stock_movements(batch, product, location, type, take, …)
 ```
 
-> Implementasi via **PostgreSQL function (`security invoker`)**
-> sehingga RLS tetap berlaku, dan transaksi atomik.
+> Implementasi via RPC **PostgreSQL terpusat** (`fn_record_sale` & `fn_record_disposal` sebagai `SECURITY DEFINER` yang memvalidasi profil aktif & outlet pemanggil, lalu memanggil helper internal `fn_deduct_stock_fifo` secara atomik). Direct write dari client ke tabel `stock_batches` / `stock_movements` dibatasi hanya untuk `super_admin`.
 
 ## 3. Transfer Antar Lokasi
 
@@ -88,16 +87,14 @@ function deduct(product_id, location_id, qty, override_batch_id?):
 
 ### Transfer Loss di Inventory Matrix
 
-- Kolom baru `transfer_loss` di composite type `inventory_matrix_row`
-- Transfer loss mengurangi stok di lokasi asal:
+- Kolom `transfer_loss` di composite type `inventory_matrix_row` mencatat porsi selisih terima parsial sebagai breakdown informasional dari `transfer_out` (stok pengirim sudah dipotong penuh lewat `transfer_out`, sehingga tidak dikurangi dua kali):
   ```
   closing = opening + produced_in + entered_in + transfer_in + adjustment_in
-           - transfer_out - transfer_loss - sold - expired_out - damage_out
+           - transfer_out - sold - expired_out - damage_out
            - compliment_out - tester_out - adjustment_out
   ```
 
-> Aturan RLS: kasir hanya boleh **insert** transfer ketika `from_location_id =
-current_outlet_id()`, dan **update** ketika dia pengirim atau penerima.
+> Aturan akses: seluruh mutasi transfer (`create`, `ship`, `confirm`, `cancel`, `reject`, `update_items`) hanya melalui RPC `SECURITY DEFINER` yang memvalidasi status `is_active = true`, role, serta `from_location_id` / `to_location_id` kasir. Direct write ke tabel `transfers` / `transfer_items` oleh non-admin diblokir RLS.
 
 ## 4. Logika Perishable & Notifikasi Expired
 
@@ -190,7 +187,7 @@ Per tanggal & per produk, kolom:
 | Compliment    | `SUM(qty)` movement `compliment_out`                                                                             |
 | Tester        | `SUM(qty)` movement `tester_out`                                                                                 |
 | Rusak         | `SUM(qty)` movement `damage_out`                                                                                 |
-| Stok Akhir    | Stok Awal + Masuk + Transfer In − Transfer Out − Transfer Loss − Terjual − Expired − Compliment − Tester − Rusak |
+| Stok Akhir    | Stok Awal + Masuk + Transfer In − Transfer Out − Terjual − Expired − Compliment − Tester − Rusak |
 
 Filter outlet (single / all) disimpan di `localStorage` dengan key
 `inventory-matrix:filters` agar persisten antar reload.
@@ -232,9 +229,7 @@ Filter outlet (single / all) disimpan di `localStorage` dengan key
 - **Reset password** memakai `auth.admin.updateUserById` — pengguna dapat login
   ulang dengan password baru tanpa perlu email reset link (cocok untuk skenario
   manajer hand-over kredensial ke kasir baru).
-- **Nonaktifkan** kasir cukup set `is_active=false` di profil. Sesi yang
-  sedang berjalan akan tertahan di RLS karena policy mengevaluasi profil
-  saat ini; untuk memutus paksa, hapus session lewat Studio jika perlu.
+- **Nonaktifkan** kasir mengubah `is_active=false` di `public.profiles` sekaligus mem-ban akun di `auth.users` (`ban_duration: "876000h"`, dan `"none"` saat diaktifkan kembali) agar pengguna nonaktif tidak bisa memperoleh token baru maupun menembus RPC/view database. Admin juga dicegah menonaktifkan atau menurunkan peran akunnya sendiri.
 
 ---
 
@@ -454,7 +449,7 @@ Satu tabel per tanggal × lokasi. Kolom (kiri ke kanan):
 | Compliment    | `compliment_out`                                                                                                 |
 | Tester        | `tester_out`                                                                                                     |
 | Rusak         | `damage_out`                                                                                                     |
-| Stok Akhir    | Stok Awal + Masuk + Transfer In − Transfer Out − Transfer Loss − Terjual − Expired − Compliment − Tester − Rusak |
+| Stok Akhir    | Stok Awal + Masuk + Transfer In − Transfer Out − Terjual − Expired − Compliment − Tester − Rusak |
 
 Catatan: kolom **Masuk** menggabungkan beberapa movement type. Modal
 drilldown menampilkan breakdown per komponen.
@@ -546,39 +541,40 @@ Klik banner langsung memfilter daftar transfer ke status pending + outlet kasir.
 
 ### Halaman Aktivitas
 
-Tampilkan 200 movement terbaru sebagai audit trail. Tidak butuh tabel
-audit terpisah karena `stock_movements` sudah punya:
+Menampilkan audit trail pergerakan stok dari `stock_movements` dengan
+infinite scroll berbasis `IntersectionObserver` dan filter server-side:
 
 - `movement_type`, `quantity`, `occurred_at`
 - `reference_type` + `reference_id` (kaitan ke sale / transfer / batch)
 - `notes` (catatan kasir / sistem)
 - `created_by` → nama aktor via join ke `profiles`
 
-Filter via search params: `?type=<movement_type>` dan `?outlet=<location_id>`.
+Filter via search params / state: `type`, `outlet`, dan tanggal.
 
 ### Error boundaries & loading states
 
-| File                        | Tujuan                                  |
-| --------------------------- | --------------------------------------- |
-| `src/app/error.tsx`         | Tangkap error global di root            |
-| `src/app/(app)/loading.tsx` | Suspense fallback untuk navigasi privat |
-| `src/app/not-found.tsx`     | 404 page custom                         |
+| File                                        | Tujuan                                              |
+| ------------------------------------------- | --------------------------------------------------- |
+| `src/app/global-error.tsx`                  | Tangkap error root layout                           |
+| `src/app/error.tsx`                         | Tangkap error global di root segment                |
+| `src/app/(app)/error.tsx`                   | Tangkap error halaman privat tanpa memutus AppShell |
+| `src/app/(app)/loading.tsx`                 | Suspense fallback untuk navigasi privat             |
+| `src/app/(app)/transfer/[id]/loading.tsx`   | Skeleton detail transfer                            |
+| `src/app/(app)/transfer/baru/loading.tsx`   | Skeleton form buat transfer                         |
+| `src/app/not-found.tsx`                     | 404 page custom                                     |
 
 ### Security headers
 
 Diterapkan di `next.config.ts` untuk semua route:
 
-| Header                      | Nilai                                                          |
-| --------------------------- | -------------------------------------------------------------- |
-| `X-Content-Type-Options`    | `nosniff`                                                      |
-| `X-Frame-Options`           | `DENY`                                                         |
-| `Referrer-Policy`           | `strict-origin-when-cross-origin`                              |
-| `Permissions-Policy`        | `camera=(), microphone=(), geolocation=(), interest-cohort=()` |
-| `Strict-Transport-Security` | `max-age=63072000; includeSubDomains; preload`                 |
-
-> Tidak ada Content-Security-Policy default karena Next.js + Supabase
-> memerlukan inline scripts untuk hydration. Jika ingin CSP ketat, gunakan
-> `nonce` lewat `proxy.ts` (lihat docs Next 16 — pola `nonce` + `Set-Cookie`).
+| Header                      | Nilai                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `X-Content-Type-Options`    | `nosniff`                                                                             |
+| `X-Frame-Options`           | `DENY`                                                                                |
+| `Referrer-Policy`           | `strict-origin-when-cross-origin`                                                     |
+| `Permissions-Policy`        | `camera=(), microphone=(), geolocation=(), interest-cohort=()`                        |
+| `Strict-Transport-Security` | `max-age=63072000; includeSubDomains` (production only)                               |
+| `Content-Security-Policy`   | `default-src 'self'`, `connect-src` ke origin Supabase terkonfigurasi, `object-src 'none'`, `frame-ancestors 'none'` |
 
 ---
 

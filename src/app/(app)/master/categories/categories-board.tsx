@@ -50,6 +50,7 @@ export function CategoriesBoard({ categories }: { categories: Category[] }) {
     <ViewportTable
       rows={filtered}
       columns={columns}
+      resetKey={`${query}:${status}`}
       getRowKey={(c) => c.id}
       empty={
         <div className="py-10 text-center text-sm text-muted-foreground">

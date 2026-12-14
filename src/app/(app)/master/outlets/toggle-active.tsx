@@ -1,8 +1,9 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useEffect, useRef } from "react";
 import { Power } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 import { toggleOutletActiveAction, type OutletFormState } from "./actions";
 
 const initialState: OutletFormState = { ok: false };
@@ -14,10 +15,20 @@ export function ToggleActiveButton({
   id: string;
   active: boolean;
 }) {
-  const [, action, pending] = useActionState(
+  const toast = useToast();
+  const [state, action, pending] = useActionState(
     toggleOutletActiveAction,
     initialState,
   );
+  const prevStateRef = useRef(state);
+
+  useEffect(() => {
+    if (prevStateRef.current === state) return;
+    prevStateRef.current = state;
+    if (!state.ok && state.message) {
+      toast.error("Gagal mengubah status outlet", state.message);
+    }
+  }, [state, toast]);
 
   return (
     <form action={action}>

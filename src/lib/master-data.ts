@@ -36,6 +36,8 @@ export type MasterProduct = {
   default_shelf_life_hours: number | null;
   expiry_warning_hours: number;
   expiry_discount_percent: number;
+  min_stock: number;
+  sort_order: number;
   category: {
     id: string;
     name: string;
@@ -83,13 +85,19 @@ export const getMasterData = cache(async (): Promise<MasterData> => {
         `
           id, sku, name, unit, category_id,
           is_perishable, default_shelf_life_hours,
-          expiry_warning_hours, expiry_discount_percent,
+          expiry_warning_hours, expiry_discount_percent, min_stock, sort_order,
           category:product_categories(id, name, icon, color)
         `,
       )
       .eq("is_active", true)
+      .order("sort_order", { ascending: true })
       .order("name", { ascending: true }),
   ]);
+
+  const firstErr = locsRes.error ?? catsRes.error ?? prodsRes.error;
+  if (firstErr) {
+    throw new Error(`Gagal memuat master data: ${firstErr.message}`);
+  }
 
   const locations = (locsRes.data ?? []) as MasterLocation[];
   const categories = (catsRes.data ?? []) as MasterCategory[];
@@ -111,6 +119,10 @@ export const getMasterData = cache(async (): Promise<MasterData> => {
   for (const c of categories) categorySortMap.set(c.id, c.sort);
 
   products.sort((a, b) => {
+    const skuSortA = a.sort_order ?? 999;
+    const skuSortB = b.sort_order ?? 999;
+    if (skuSortA !== skuSortB) return skuSortA - skuSortB;
+
     const sortA = a.category_id
       ? (categorySortMap.get(a.category_id) ?? 999)
       : 999;

@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, RefreshCw, RotateCcw } from "lucide-react";
+import { Activity, Download, RefreshCw, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
@@ -15,7 +15,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useToast } from "@/components/ui/toast";
 import { useMasterData } from "@/components/master-data-provider";
+import { downloadCsv, toCsv } from "@/lib/csv";
 import {
   formatDateTime,
   isValidJakartaDate,
@@ -112,6 +114,7 @@ export function AktivitasBoard() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const toast = useToast();
   const { locations } = useMasterData();
   const locationIds = useMemo(
     () => new Set(locations.map((l) => l.id)),
@@ -125,11 +128,13 @@ export function AktivitasBoard() {
   const [rows, setRows] = useState<Movement[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pageSize, setPageSize] = useState<number | null>(null);
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const generationRef = useRef(0);
 
   const updateFilter = (key: "type" | "outlet" | "date", value: string) => {
     const next = new URLSearchParams(searchParams.toString());
@@ -145,6 +150,9 @@ export function AktivitasBoard() {
 
   const fetchRows = useCallback(
     async (from: number, limit: number) => {
+      if (date !== "all" && !isValidJakartaDate(date)) {
+        return { data: [] as Movement[], error: null };
+      }
       const to = from + limit - 1;
       let query = supabase
         .from("stock_movements")
@@ -172,6 +180,9 @@ export function AktivitasBoard() {
     [date, outlet, supabase, type],
   );
 
+  const pageSizeRef = useRef(MIN_PAGE_SIZE);
+  const hasRows = rows.length > 0;
+
   useEffect(() => {
     const node = scrollAreaRef.current;
     if (!node) return;
@@ -182,6 +193,7 @@ export function AktivitasBoard() {
       frame = window.requestAnimationFrame(() => {
         const visibleRows = Math.ceil(node.clientHeight / ESTIMATED_ROW_HEIGHT);
         const next = Math.max(MIN_PAGE_SIZE, visibleRows + OVERSCAN_ROWS);
+        pageSizeRef.current = next;
         setPageSize((prev) => (prev === next ? prev : next));
       });
     };
@@ -194,11 +206,10 @@ export function AktivitasBoard() {
       if (frame !== null) window.cancelAnimationFrame(frame);
       resizeObserver.disconnect();
     };
-  }, []);
+  }, [hasRows]);
 
   useEffect(() => {
-    if (pageSize === null) return;
-
+    const gen = ++generationRef.current;
     let cancelled = false;
     const timer = setTimeout(() => {
       void (async () => {
@@ -207,18 +218,28 @@ export function AktivitasBoard() {
         setHasMore(true);
         setError(null);
 
-        const { data, error: queryError } = await fetchRows(0, pageSize);
-        if (cancelled) return;
-        if (queryError) {
-          setError(queryError.message);
-          setLoading(false);
-          return;
-        }
+        try {
+          const initialSize = pageSizeRef.current;
+          const { data, error: queryError } = await fetchRows(0, initialSize);
+          if (cancelled || gen !== generationRef.current) return;
+          if (queryError) {
+            setError(queryError.message);
+            return;
+          }
 
-        const nextRows = (data ?? []) as unknown as Movement[];
-        setRows(nextRows);
-        setHasMore(nextRows.length === pageSize);
-        setLoading(false);
+          const nextRows = (data ?? []) as unknown as Movement[];
+          setRows(nextRows);
+          setHasMore(nextRows.length === initialSize);
+        } catch (err) {
+          if (cancelled || gen !== generationRef.current) return;
+          setError(
+            err instanceof Error ? err.message : "Gagal memuat data aktivitas.",
+          );
+        } finally {
+          if (!cancelled && gen === generationRef.current) {
+            setLoading(false);
+          }
+        }
       })();
     }, 0);
 
@@ -226,46 +247,170 @@ export function AktivitasBoard() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [fetchRows, pageSize]);
+  }, [fetchRows]);
 
   const loadMore = useCallback(async () => {
-    if (pageSize === null || loadingMore || loading || !hasMore) return;
+    const step = pageSize ?? pageSizeRef.current;
+    if (loadingMore || loading || !hasMore) return;
+    const gen = generationRef.current;
     setLoadingMore(true);
     setError(null);
 
-    const { data, error: queryError } = await fetchRows(rows.length, pageSize);
-    if (queryError) {
-      setError(queryError.message);
-      setLoadingMore(false);
-      return;
-    }
+    try {
+      const { data, error: queryError } = await fetchRows(rows.length, step);
+      if (gen !== generationRef.current) return;
+      if (queryError) {
+        setError(queryError.message);
+        return;
+      }
 
-    const nextRows = (data ?? []) as unknown as Movement[];
-    setRows((prev) => [...prev, ...nextRows]);
-    setHasMore(nextRows.length === pageSize);
-    setLoadingMore(false);
+      const nextRows = (data ?? []) as unknown as Movement[];
+      setRows((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const uniqueNext = nextRows.filter((item) => {
+          if (seen.has(item.id)) return false;
+          seen.add(item.id);
+          return true;
+        });
+        return [...prev, ...uniqueNext];
+      });
+      setHasMore(nextRows.length === step);
+    } catch (err) {
+      if (gen === generationRef.current) {
+        setError(
+          err instanceof Error ? err.message : "Gagal memuat baris tambahan.",
+        );
+      }
+    } finally {
+      if (gen === generationRef.current) {
+        setLoadingMore(false);
+      }
+    }
   }, [fetchRows, hasMore, loading, loadingMore, pageSize, rows.length]);
 
   const reload = useCallback(async () => {
-    if (pageSize === null) return;
+    const initialSize = pageSize ?? pageSizeRef.current;
 
+    const gen = ++generationRef.current;
     setLoading(true);
     setRows([]);
     setHasMore(true);
     setError(null);
 
-    const { data, error: queryError } = await fetchRows(0, pageSize);
-    if (queryError) {
-      setError(queryError.message);
-      setLoading(false);
+    try {
+      const { data, error: queryError } = await fetchRows(0, initialSize);
+      if (gen !== generationRef.current) return;
+      if (queryError) {
+        setError(queryError.message);
+        return;
+      }
+
+      const nextRows = (data ?? []) as unknown as Movement[];
+      setRows(nextRows);
+      setHasMore(nextRows.length === initialSize);
+    } catch (err) {
+      if (gen === generationRef.current) {
+        setError(
+          err instanceof Error ? err.message : "Gagal memuat ulang aktivitas.",
+        );
+      }
+    } finally {
+      if (gen === generationRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [fetchRows, pageSize]);
+
+  const handleExportCsv = async () => {
+    setExporting(true);
+    const EXPORT_LIMIT = 5000;
+    const CHUNK_SIZE = 1000;
+    const exportRows: Movement[] = [];
+    const seenIds = new Set<string>();
+    let exportErr: string | null = null;
+
+    try {
+      for (let offset = 0; offset < EXPORT_LIMIT; offset += CHUNK_SIZE) {
+        const { data, error } = await fetchRows(
+          offset,
+          Math.min(CHUNK_SIZE, EXPORT_LIMIT - offset),
+        );
+        if (error) {
+          exportErr = error.message;
+          break;
+        }
+        const chunk = (data ?? []) as unknown as Movement[];
+        for (const item of chunk) {
+          if (!seenIds.has(item.id)) {
+            seenIds.add(item.id);
+            exportRows.push(item);
+          }
+        }
+        if (chunk.length < CHUNK_SIZE) break;
+      }
+    } catch (err) {
+      exportErr =
+        err instanceof Error ? err.message : "Koneksi bermasalah saat ekspor CSV.";
+    } finally {
+      setExporting(false);
+    }
+
+    if (exportErr) {
+      toast.error("Gagal mengekspor CSV", exportErr);
       return;
     }
 
-    const nextRows = (data ?? []) as unknown as Movement[];
-    setRows(nextRows);
-    setHasMore(nextRows.length === pageSize);
-    setLoading(false);
-  }, [fetchRows, pageSize]);
+    if (exportRows.length === 0) {
+      toast.info("Tidak ada data", "Tidak ada aktivitas sesuai filter.");
+      return;
+    }
+
+    const headers = [
+      "Waktu",
+      "Tipe",
+      "Arah",
+      "Qty",
+      "Satuan",
+      "SKU",
+      "Produk",
+      "Lokasi",
+      "Aktor",
+      "Referensi",
+      "Catatan",
+    ];
+    const dataRows = exportRows.map((m) => {
+      const isIn = IN_TYPES.has(m.movement_type);
+      const isLossAudit = m.movement_type === "transfer_loss";
+      return [
+        formatDateTime(m.occurred_at),
+        MOVEMENT_LABEL[m.movement_type] ?? m.movement_type,
+        isLossAudit ? "Audit (susut)" : isIn ? "Masuk" : "Keluar",
+        Number(m.quantity),
+        m.product?.unit ?? "",
+        m.product?.sku ?? "",
+        m.product?.name ?? "",
+        m.location ? `${m.location.code} - ${m.location.name}` : "",
+        m.actor?.full_name ?? "",
+        m.reference_type ?? "",
+        m.notes ? formatMovementNote(m) : "",
+      ];
+    });
+
+    const dateSlug = date === "all" ? "semua-tanggal" : date;
+    downloadCsv(`aktivitas-${dateSlug}.csv`, toCsv(headers, dataRows));
+
+    if (exportRows.length === EXPORT_LIMIT) {
+      toast.info(
+        "CSV diunduh (batas 5.000 baris)",
+        "Persempit filter tanggal/lokasi jika butuh seluruh data lebih lanjut.",
+      );
+    } else {
+      toast.success(
+        "CSV diunduh",
+        `${exportRows.length} baris aktivitas diekspor.`,
+      );
+    }
+  };
 
   useEffect(() => {
     const node = sentinelRef.current;
@@ -346,6 +491,17 @@ export function AktivitasBoard() {
           Muat ulang
         </Button>
 
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void handleExportCsv()}
+          disabled={loading || exporting}
+        >
+          <Download className="h-4 w-4" />
+          {exporting ? "Mengekspor..." : "Ekspor CSV"}
+        </Button>
+
         {activeFilterCount > 0 ? (
           <Button type="button" variant="ghost" size="sm" onClick={resetFilters}>
             <RotateCcw className="h-4 w-4" />
@@ -399,6 +555,7 @@ export function AktivitasBoard() {
                 ) : (
                   rows.map((m) => {
                     const isIn = IN_TYPES.has(m.movement_type);
+                    const isLossAudit = m.movement_type === "transfer_loss";
                     const quantity = Number(m.quantity);
                     const hasInvalidQty =
                       !Number.isFinite(quantity) || !Number.isInteger(quantity);
@@ -428,12 +585,14 @@ export function AktivitasBoard() {
                             className={
                               hasInvalidQty
                                 ? "text-destructive"
-                                : isIn
-                                  ? "text-emerald-600 dark:text-emerald-400"
-                                  : ""
+                                : isLossAudit
+                                  ? "text-warning"
+                                  : isIn
+                                    ? "text-emerald-600 dark:text-emerald-400"
+                                    : ""
                             }
                           >
-                            {hasInvalidQty ? "" : isIn ? "+" : "-"}
+                            {hasInvalidQty || isLossAudit ? "" : isIn ? "+" : "-"}
                             {formatMovementQty(quantity)}
                           </span>{" "}
                           <span className="text-xs text-muted-foreground">

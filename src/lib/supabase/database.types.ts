@@ -1,4 +1,4 @@
-﻿export type Json =
+export type Json =
   | string
   | number
   | boolean
@@ -34,6 +34,35 @@ export type Database = {
   }
   public: {
     Tables: {
+      app_settings: {
+        Row: {
+          key: string
+          updated_at: string
+          updated_by: string | null
+          value: Json
+        }
+        Insert: {
+          key: string
+          updated_at?: string
+          updated_by?: string | null
+          value: Json
+        }
+        Update: {
+          key?: string
+          updated_at?: string
+          updated_by?: string | null
+          value?: Json
+        }
+        Relationships: [
+          {
+            foreignKeyName: "app_settings_updated_by_fkey"
+            columns: ["updated_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       locations: {
         Row: {
           code: string
@@ -63,6 +92,35 @@ export type Database = {
           updated_at?: string
         }
         Relationships: []
+      }
+      national_holidays: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          holiday_date: string
+          name: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          holiday_date: string
+          name: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          holiday_date?: string
+          name?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "national_holidays_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       product_categories: {
         Row: {
@@ -100,6 +158,51 @@ export type Database = {
         }
         Relationships: []
       }
+      production_forecast_baselines: {
+        Row: {
+          daily_avg: number
+          history_group: string
+          location_id: string
+          product_id: string
+          sample_days: number
+          source_label: string
+          updated_at: string
+        }
+        Insert: {
+          daily_avg: number
+          history_group: string
+          location_id: string
+          product_id: string
+          sample_days?: number
+          source_label?: string
+          updated_at?: string
+        }
+        Update: {
+          daily_avg?: number
+          history_group?: string
+          location_id?: string
+          product_id?: string
+          sample_days?: number
+          source_label?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "production_forecast_baselines_location_id_fkey"
+            columns: ["location_id"]
+            isOneToOne: false
+            referencedRelation: "locations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "production_forecast_baselines_product_id_fkey"
+            columns: ["product_id"]
+            isOneToOne: false
+            referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       products: {
         Row: {
           category_id: string | null
@@ -110,8 +213,10 @@ export type Database = {
           id: string
           is_active: boolean
           is_perishable: boolean
+          min_stock: number
           name: string
           sku: string
+          sort_order: number
           unit: string
           updated_at: string
         }
@@ -124,8 +229,10 @@ export type Database = {
           id?: string
           is_active?: boolean
           is_perishable?: boolean
+          min_stock?: number
           name: string
           sku: string
+          sort_order?: number
           unit?: string
           updated_at?: string
         }
@@ -138,8 +245,10 @@ export type Database = {
           id?: string
           is_active?: boolean
           is_perishable?: boolean
+          min_stock?: number
           name?: string
           sku?: string
+          sort_order?: number
           unit?: string
           updated_at?: string
         }
@@ -446,6 +555,96 @@ export type Database = {
           },
         ]
       }
+      stock_opname_items: {
+        Row: {
+          created_at: string
+          id: string
+          notes: string | null
+          opname_id: string
+          physical_qty: number
+          product_id: string
+          system_qty: number
+          variance: number
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          notes?: string | null
+          opname_id: string
+          physical_qty: number
+          product_id: string
+          system_qty: number
+          variance: number
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          notes?: string | null
+          opname_id?: string
+          physical_qty?: number
+          product_id?: string
+          system_qty?: number
+          variance?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "stock_opname_items_opname_id_fkey"
+            columns: ["opname_id"]
+            isOneToOne: false
+            referencedRelation: "stock_opnames"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "stock_opname_items_product_id_fkey"
+            columns: ["product_id"]
+            isOneToOne: false
+            referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      stock_opnames: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          id: string
+          location_id: string
+          notes: string | null
+          occurred_at: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          location_id: string
+          notes?: string | null
+          occurred_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          location_id?: string
+          notes?: string | null
+          occurred_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "stock_opnames_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "stock_opnames_location_id_fkey"
+            columns: ["location_id"]
+            isOneToOne: false
+            referencedRelation: "locations"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       transfer_items: {
         Row: {
           created_at: string
@@ -598,6 +797,7 @@ export type Database = {
           location_code: string | null
           location_id: string | null
           location_name: string | null
+          min_stock: number | null
           nearest_expiry: string | null
           oldest_produced_at: string | null
           product_id: string | null
@@ -632,14 +832,6 @@ export type Database = {
       }
     }
     Functions: {
-      _tx_current_profile: {
-        Args: never
-        Returns: {
-          outlet_id: string
-          role: Database["public"]["Enums"]["user_role"]
-          user_id: string
-        }[]
-      }
       _tx_restore_source: {
         Args: { p_label: string; p_transfer_id: string; p_user: string }
         Returns: undefined
@@ -691,17 +883,6 @@ export type Database = {
         Args: { p_date: string; p_location_id: string }
         Returns: Json
       }
-      fn_initial_stock_entry: {
-        Args: {
-          p_expires_at?: string
-          p_location_id: string
-          p_notes?: string
-          p_produced_at?: string
-          p_product_id: string
-          p_quantity: number
-        }
-        Returns: string
-      }
       fn_initial_stock_entry_batch: { Args: { p_items: Json }; Returns: number }
       fn_inventory_matrix: {
         Args: { p_date: string; p_location_id?: string }
@@ -732,6 +913,14 @@ export type Database = {
           reference_id: string
           reference_type: string
         }[]
+      }
+      fn_production_forecast_inputs: {
+        Args: {
+          p_lookback_days?: number
+          p_shift: string
+          p_target_date: string
+        }
+        Returns: Json
       }
       fn_record_disposal: {
         Args: {
@@ -776,6 +965,15 @@ export type Database = {
           p_notes?: string
           p_product_id: string
           p_quantity: number
+        }
+        Returns: string
+      }
+      fn_record_stock_opname: {
+        Args: {
+          p_items: Json
+          p_location_id: string
+          p_notes?: string
+          p_occurred_at?: string
         }
         Returns: string
       }

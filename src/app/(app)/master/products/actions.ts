@@ -33,6 +33,14 @@ const productSchema = z
       .number({ message: "Harus angka" })
       .min(0, "0 - 100")
       .max(100, "0 - 100"),
+    min_stock: z
+      .number({ message: "Harus angka" })
+      .int("Harus bilangan bulat")
+      .min(0, "Tidak boleh negatif"),
+    sort_order: z
+      .number({ message: "Harus angka" })
+      .int("Harus bilangan bulat")
+      .min(0, "Minimal 0"),
     is_active: z.boolean(),
   })
   .superRefine((val, ctx) => {
@@ -83,6 +91,8 @@ export async function saveProductAction(
     expiry_warning_hours: toNumberOrNull(formData.get("expiry_warning_hours")) ?? 24,
     expiry_discount_percent:
       toNumberOrNull(formData.get("expiry_discount_percent")) ?? 0,
+    min_stock: toNumberOrNull(formData.get("min_stock")) ?? 0,
+    sort_order: toNumberOrNull(formData.get("sort_order")) ?? 999,
     is_active: formData.get("is_active") === "on",
   };
 
@@ -100,7 +110,7 @@ export async function saveProductAction(
   const data = parsed.data;
 
   const payload = {
-    sku: data.sku,
+    sku: data.sku.toUpperCase(),
     name: data.name,
     unit: data.unit,
     category_id: data.category_id,
@@ -108,10 +118,24 @@ export async function saveProductAction(
     default_shelf_life_hours: data.default_shelf_life_hours,
     expiry_warning_hours: data.expiry_warning_hours,
     expiry_discount_percent: data.expiry_discount_percent,
+    min_stock: data.min_stock,
+    sort_order: data.sort_order,
     is_active: data.is_active,
   };
 
   if (data.id) {
+    if (!data.is_active) {
+      const { data: currentProd } = await supabase
+        .from("products")
+        .select("is_active")
+        .eq("id", data.id)
+        .maybeSingle();
+      if (currentProd?.is_active) {
+        const depErr = await checkProductDeactivateBlockers(supabase, data.id);
+        if (depErr) return { ok: false, message: depErr };
+      }
+    }
+
     const { error } = await supabase
       .from("products")
       .update(payload)
@@ -138,9 +162,15 @@ export async function toggleProductActiveAction(
   await requireSuperAdmin();
   const id = formData.get("id") as string | null;
   const next = formData.get("next") === "true";
-  if (!id) return { ok: false, message: "ID produk tidak ditemukan." };
+  if (!id || !z.string().uuid().safeParse(id).success) {
+    return { ok: false, message: "ID produk tidak valid." };
+  }
 
   const supabase = await createSupabaseServerClient();
+  if (!next) {
+    const depErr = await checkProductDeactivateBlockers(supabase, id);
+    if (depErr) return { ok: false, message: depErr };
+  }
   const { error } = await supabase
     .from("products")
     .update({ is_active: next })
@@ -151,8 +181,43 @@ export async function toggleProductActiveAction(
   return { ok: true };
 }
 
+async function checkProductDeactivateBlockers(
+  supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>,
+  productId: string,
+): Promise<string | null> {
+  const [batchRes, transferItemRes] = await Promise.all([
+    supabase
+      .from("stock_batches")
+      .select("*", { count: "exact", head: true })
+      .eq("product_id", productId)
+      .gt("remaining_qty", 0),
+    supabase
+      .from("transfer_items")
+      .select("id, transfer:transfers!inner(status)", {
+        count: "exact",
+        head: true,
+      })
+      .eq("product_id", productId)
+      .in("transfer.status", ["pending", "in_transit"]),
+  ]);
+
+  if (batchRes.error) return batchRes.error.message;
+  if (transferItemRes.error) return transferItemRes.error.message;
+
+  if ((batchRes.count ?? 0) > 0) {
+    return "Produk masih memiliki sisa stok aktif. Habiskan atau buang stok sebelum menonaktifkan.";
+  }
+  if ((transferItemRes.count ?? 0) > 0) {
+    return "Produk masih terdaftar dalam transfer pending/in-transit. Selesaikan atau batalkan transfer terlebih dahulu.";
+  }
+  return null;
+}
+
 function errorToState(message: string): ProductFormState {
-  if (message.includes("products_sku_key")) {
+  if (
+    message.includes("products_sku_key") ||
+    message.includes("idx_products_sku_ci")
+  ) {
     return {
       ok: false,
       message: "SKU sudah dipakai.",

@@ -47,11 +47,7 @@ export default async function InitialStockPage() {
   return (
     <div className="space-y-6">
       <div className="rounded-xl border bg-card p-5">
-        <InitialStockForm
-          products={products}
-          locations={locations}
-          defaultLocationId={locations[0]?.id ?? ""}
-        />
+        <InitialStockForm defaultLocationId={locations[0]?.id ?? ""} />
       </div>
     </div>
   );

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
+import { parseJakartaDateTimeToIso } from "@/lib/format";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import type { SaleFormState } from "./state";
 
@@ -68,10 +69,19 @@ export async function createSaleAction(
     };
   }
 
+  const occurredIso = parseJakartaDateTimeToIso(data.occurred_at);
+  if (!occurredIso) {
+    return {
+      ok: false,
+      message: "Tanggal transaksi tidak valid.",
+      fieldErrors: { occurred_at: "Format tanggal tidak valid" },
+    };
+  }
+
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.rpc("fn_record_sale", {
     p_location_id: data.location_id,
-    p_occurred_at: new Date(data.occurred_at).toISOString(),
+    p_occurred_at: occurredIso,
     p_notes: data.notes ?? "",
     p_items: data.items,
   });
@@ -81,6 +91,9 @@ export async function createSaleAction(
   revalidatePath("/penjualan");
   revalidatePath("/stok");
   revalidatePath("/eod");
+  revalidatePath("/matrix");
+  revalidatePath("/aktivitas");
+  revalidatePath("/");
   return { ok: true, message: "Transaksi tercatat." };
 }
 
@@ -102,7 +115,7 @@ export async function voidSaleAction(
 ): Promise<VoidSaleResult> {
   await requireUser();
 
-  if (!saleId || typeof saleId !== "string") {
+  if (!saleId || !z.string().uuid().safeParse(saleId).success) {
     return { ok: false, message: "ID transaksi tidak valid." };
   }
 
@@ -133,5 +146,7 @@ export async function voidSaleAction(
   revalidatePath("/stok");
   revalidatePath("/eod");
   revalidatePath("/matrix");
+  revalidatePath("/aktivitas");
+  revalidatePath("/");
   return { ok: true };
 }

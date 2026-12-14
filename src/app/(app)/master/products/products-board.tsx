@@ -2,10 +2,12 @@
 
 import { useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
+import { CategoryBadge } from "@/components/ui/category-badge";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { TableCell } from "@/components/ui/table";
 import { ViewportTable } from "@/components/viewport-table";
+import { formatNumber } from "@/lib/format";
 import { ProductFormDialog } from "./product-form-dialog";
 import { ToggleActiveButton } from "./toggle-active";
 
@@ -25,10 +27,13 @@ export type Product = {
   default_shelf_life_hours: number | null;
   expiry_warning_hours: number;
   expiry_discount_percent: number;
+  min_stock: number;
+  sort_order: number;
   is_active: boolean;
 };
 
 const columns = [
+  { key: "sort_order", label: "Urut", className: "text-right" },
   { key: "sku", label: "SKU" },
   { key: "name", label: "Nama" },
   { key: "category", label: "Kategori" },
@@ -37,6 +42,7 @@ const columns = [
   { key: "shelf", label: "Shelf life", className: "text-right" },
   { key: "warning", label: "Warning", className: "text-right" },
   { key: "discount", label: "Diskon", className: "text-right" },
+  { key: "min_stock", label: "Stok min", className: "text-right" },
   { key: "status", label: "Status" },
   { key: "actions", label: "Aksi", className: "text-right" },
 ];
@@ -78,6 +84,7 @@ export function ProductsBoard({ products }: { products: Product[] }) {
     <ViewportTable
       rows={filtered}
       columns={columns}
+      resetKey={`${query}:${type}:${category}:${status}`}
       getRowKey={(p) => p.id}
       empty={
         <div className="py-10 text-center text-sm text-muted-foreground">
@@ -142,25 +149,18 @@ export function ProductsBoard({ products }: { products: Product[] }) {
       }
       renderRow={(p) => (
         <>
+          <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
+            {formatNumber(p.sort_order)}
+          </TableCell>
           <TableCell className="font-mono text-xs">{p.sku}</TableCell>
           <TableCell className="font-medium">{p.name}</TableCell>
           <TableCell>
             {p.category ? (
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium"
-                style={
-                  p.category.color
-                    ? {
-                        borderColor: `${p.category.color}66`,
-                        backgroundColor: `${p.category.color}1f`,
-                        color: p.category.color,
-                      }
-                    : undefined
-                }
-              >
-                {p.category.icon ? <span>{p.category.icon}</span> : null}
-                {p.category.name}
-              </span>
+              <CategoryBadge
+                name={p.category.name}
+                color={p.category.color}
+                icon={p.category.icon}
+              />
             ) : (
               <span className="text-xs text-muted-foreground">-</span>
             )}
@@ -183,6 +183,9 @@ export function ProductsBoard({ products }: { products: Product[] }) {
             {p.is_perishable
               ? `${Number(p.expiry_discount_percent).toFixed(0)}%`
               : "-"}
+          </TableCell>
+          <TableCell className="text-right tabular-nums">
+            {p.min_stock > 0 ? formatNumber(p.min_stock) : "-"}
           </TableCell>
           <TableCell>
             <Badge variant={p.is_active ? "success" : "muted"}>

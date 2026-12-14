@@ -59,7 +59,9 @@ export function TransferListFilters({
       next.set("outlet", defaultOutletId);
     }
     const qs = next.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname);
+    if (qs !== searchParams.toString()) {
+      router.replace(qs ? `${pathname}?${qs}` : pathname);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -77,7 +79,9 @@ export function TransferListFilters({
     }
 
     const qs = next.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname);
+    if (qs !== searchParams.toString()) {
+      router.replace(qs ? `${pathname}?${qs}` : pathname);
+    }
   };
 
   return (

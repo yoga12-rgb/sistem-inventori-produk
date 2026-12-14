@@ -95,35 +95,63 @@ export function TransferEditItemsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, currentItems]);
 
-  // Fetch semua batch aktif di lokasi asal saat dialog terbuka.
+  // Fetch batch aktif (remaining_qty > 0) + batch yang sedang dipakai di transfer ini.
   useEffect(() => {
     if (!open || !fromLocationId) return;
     let active = true;
     /* eslint-disable react-hooks/set-state-in-effect */
     setBatchLoading(true);
     setBatchError(null);
-    void supabase
-      .from("stock_batches")
-      .select(
-        "id, product_id, produced_at, expires_at, remaining_qty, product:products!inner(sku, name, unit, is_perishable)",
-      )
-      .eq("location_id", fromLocationId)
-      // remaining_qty bisa 0 (kalau batch ini sedang dipakai full di transfer
-      // ini sendiri); kita tetap tampilkan supaya user bisa pertahankan baris
-      // existing tanpa server tolak.
-      .gte("remaining_qty", 0)
-      .order("produced_at", { ascending: true })
-      .then(({ data, error }) => {
-        if (!active) return;
-        if (error) setBatchError(error.message);
-        else setBatches(((data ?? []) as unknown as Batch[]) ?? []);
+    const currentBatchIds = Array.from(
+      new Set(currentItems.map((it) => it.source_batch_id).filter(Boolean)),
+    );
+    void Promise.all([
+      supabase
+        .from("stock_batches")
+        .select(
+          "id, product_id, produced_at, expires_at, remaining_qty, product:products!inner(sku, name, unit, is_perishable)",
+        )
+        .eq("location_id", fromLocationId)
+        .gt("remaining_qty", 0)
+        .order("produced_at", { ascending: true }),
+      currentBatchIds.length > 0
+        ? supabase
+            .from("stock_batches")
+            .select(
+              "id, product_id, produced_at, expires_at, remaining_qty, product:products!inner(sku, name, unit, is_perishable)",
+            )
+            .in("id", currentBatchIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]).then(([activeRes, currentRes]) => {
+      if (!active) return;
+      if (activeRes.error) {
+        setBatchError(activeRes.error.message);
         setBatchLoading(false);
-      });
+        return;
+      }
+      if (currentRes.error) {
+        setBatchError(currentRes.error.message);
+        setBatchLoading(false);
+        return;
+      }
+      const byId = new Map<string, Batch>();
+      for (const b of (activeRes.data ?? []) as unknown as Batch[]) {
+        byId.set(b.id, b);
+      }
+      for (const b of (currentRes.data ?? []) as unknown as Batch[]) {
+        byId.set(b.id, b);
+      }
+      const merged = [...byId.values()].sort(
+        (a, b) => Date.parse(a.produced_at) - Date.parse(b.produced_at),
+      );
+      setBatches(merged);
+      setBatchLoading(false);
+    });
     /* eslint-enable react-hooks/set-state-in-effect */
     return () => {
       active = false;
     };
-  }, [open, supabase, fromLocationId]);
+  }, [open, supabase, fromLocationId, currentItems]);
 
   const batchById = useMemo(() => {
     const map = new Map<string, Batch>();
@@ -225,7 +253,7 @@ export function TransferEditItemsDialog({
                 <FormField
                   label={`Batch ${idx + 1}`}
                   htmlFor={`batch-${row.uid}`}
-                  error={err && err !== "Qty min. 1" && !err.startsWith("Maks") ? err : undefined}
+                  error={err === "Pilih batch" ? err : undefined}
                   required
                 >
                   <Select
@@ -254,11 +282,7 @@ export function TransferEditItemsDialog({
                 <FormField
                   label="Qty"
                   htmlFor={`qty-${row.uid}`}
-                  error={
-                    err && (err === "Qty min. 1" || err.startsWith("Maks"))
-                      ? err
-                      : undefined
-                  }
+                  error={err && err !== "Pilih batch" ? err : undefined}
                   required
                 >
                   <Input

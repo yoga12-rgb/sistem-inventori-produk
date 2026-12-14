@@ -21,7 +21,8 @@ const code = `
     document.cookie =
       "sidebar:collapsed=" +
       (sidebarCollapsed ? "1" : "0") +
-      "; Path=/; Max-Age=31536000; SameSite=Lax";
+      "; Path=/; Max-Age=31536000; SameSite=Lax" +
+      (window.location.protocol === "https:" ? "; Secure" : "");
   } catch (_) {}
 })();
 `;

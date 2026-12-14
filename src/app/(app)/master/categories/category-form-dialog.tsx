@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useActionState } from "react";
+import { useRef, useState, useTransition } from "react";
 import { Button, type ButtonProps } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -33,21 +32,36 @@ export function CategoryFormDialog({
   children: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const [state, action, pending] = useActionState(
-    saveCategoryAction,
-    initialState,
-  );
+  const colorInputRef = useRef<HTMLInputElement>(null);
+  const [state, setState] = useState<CategoryFormState>(initialState);
+  const [pending, startTransition] = useTransition();
 
-  useEffect(() => {
-    if (state.ok) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setOpen(false);
-    }
-  }, [state]);
+  const handleOpen = () => {
+    setState(initialState);
+    setOpen(true);
+  };
+
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const fd = new FormData(form);
+    startTransition(async () => {
+      try {
+        const nextState = await saveCategoryAction(state, fd);
+        setState(nextState);
+        if (nextState.ok) {
+          form.reset();
+          setOpen(false);
+        }
+      } catch {
+        setState({ ok: false, message: "Koneksi bermasalah saat menyimpan." });
+      }
+    });
+  };
 
   return (
     <>
-      <Button variant={variant} size={size} onClick={() => setOpen(true)}>
+      <Button variant={variant} size={size} onClick={handleOpen}>
         {children}
       </Button>
       <Modal
@@ -56,7 +70,7 @@ export function CategoryFormDialog({
         title={category ? "Ubah Kategori" : "Tambah Kategori"}
         description="Kategori dipakai untuk filter di Penjualan, Stok, dan laporan."
       >
-        <form action={action} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
           {category ? (
             <input type="hidden" name="id" value={category.id} />
           ) : null}
@@ -121,15 +135,15 @@ export function CategoryFormDialog({
                   type="color"
                   defaultValue={category?.color ?? "#f97316"}
                   onChange={(e) => {
-                    const text = document.getElementById(
-                      "color",
-                    ) as HTMLInputElement | null;
-                    if (text) text.value = e.currentTarget.value;
+                    if (colorInputRef.current) {
+                      colorInputRef.current.value = e.currentTarget.value;
+                    }
                   }}
                   className="h-10 w-12 cursor-pointer rounded-md border border-input bg-background"
                   aria-label="Pilih warna"
                 />
                 <Input
+                  ref={colorInputRef}
                   id="color"
                   name="color"
                   defaultValue={category?.color ?? ""}

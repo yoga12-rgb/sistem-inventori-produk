@@ -41,17 +41,11 @@ export function PageActionSlotProvider({
 
   const register = React.useCallback((key: string, node: React.ReactNode) => {
     const prev = nodesRef.current;
-    if (!prev.has(key)) {
-      // Key baru: bump version agar outlet re-render.
-      const next = new Map(prev);
-      next.set(key, node);
-      nodesRef.current = next;
-      setVersion((v) => v + 1);
-    } else {
-      // Key sudah ada: update node secara in-place. Outlet tidak
-      // re-render (konten tombol jarang berubah setelah mount).
-      prev.set(key, node);
-    }
+    if (prev.get(key) === node) return;
+    const next = new Map(prev);
+    next.set(key, node);
+    nodesRef.current = next;
+    setVersion((v) => v + 1);
   }, []);
 
   const unregister = React.useCallback((key: string) => {
@@ -88,8 +82,8 @@ export function PageActionSlotOutlet() {
   if (nodes.size === 0) return null;
   return (
     <>
-      {Array.from(nodes.values()).map((node, i) => (
-        <React.Fragment key={i}>{node}</React.Fragment>
+      {Array.from(nodes.entries()).map(([k, node]) => (
+        <React.Fragment key={k}>{node}</React.Fragment>
       ))}
     </>
   );
@@ -120,9 +114,12 @@ export function usePageAction(node: React.ReactNode, key?: string) {
   const unregister = ctx?.unregister;
 
   React.useEffect(() => {
-    if (!register || !unregister) return;
+    if (!register) return;
     register(stableKey, node);
+  }, [register, stableKey, node]);
+
+  React.useEffect(() => {
+    if (!unregister) return;
     return () => unregister(stableKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [register, unregister, stableKey]);
+  }, [unregister, stableKey]);
 }

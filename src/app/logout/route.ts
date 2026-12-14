@@ -6,11 +6,22 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
  * (yang bisa jadi stale ID-nya setelah HMR / build baru). User cukup buka
  * `/logout` di address bar dan akan di-redirect ke `/login`.
  */
-async function handler(req: NextRequest) {
+async function handleGet(req: NextRequest) {
+  const secFetchSite = req.headers.get("sec-fetch-site");
+  if (secFetchSite === "cross-site") {
+    return NextResponse.redirect(new URL("/", req.url), { status: 303 });
+  }
   const supabase = await createSupabaseServerClient();
   await supabase.auth.signOut();
   const url = new URL("/login", req.url);
-  return NextResponse.redirect(url);
+  return NextResponse.redirect(url, { status: 303 });
 }
 
-export { handler as GET, handler as POST };
+async function handlePost(req: NextRequest) {
+  const supabase = await createSupabaseServerClient();
+  await supabase.auth.signOut();
+  const url = new URL("/login", req.url);
+  return NextResponse.redirect(url, { status: 303 });
+}
+
+export { handleGet as GET, handlePost as POST };

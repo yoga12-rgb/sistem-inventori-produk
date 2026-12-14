@@ -85,16 +85,18 @@ Setelah Vercel kasih URL (mis. `https://inventory.example.com`):
 
 ## 7. Production checklist
 
-- [ ] HTTPS aktif (Vercel otomatis menerbitkan TLS).
-- [ ] Security headers terpasang (sudah di `next.config.ts`):
-      `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
-      `Permissions-Policy`, `Strict-Transport-Security`.
-- [ ] RLS aktif untuk semua tabel (sudah default di migration init).
-- [ ] Service-role key tidak ada di kode kit klien — `lib/supabase/admin.ts`
-      memuat `"server-only"` import, jika tidak sengaja terimpor klien
-      build akan gagal.
-- [ ] `npm run lint` & `npm run build` lulus di CI sebelum merge ke `main`.
-- [ ] Backup otomatis aktif di Supabase (Pro plan / setting Daily Backup).
+- [ ] HTTPS aktif (Vercel otomatis menerbitkan TLS — wajib agar PWA tablet Android bisa di-install & cookie `Secure` aktif).
+- [ ] Security headers & CSP terpasang di `next.config.ts`:
+      `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+      `Permissions-Policy`, `Strict-Transport-Security` (non-dev).
+- [ ] RLS aktif untuk semua tabel dan seluruh write kritikal berjalan melalui RPC `SECURITY DEFINER`.
+- [ ] Service-role key tidak ada di kode klien — `lib/supabase/admin.ts`
+      memuat `"server-only"` import; jika tidak sengaja terimpor klien build akan gagal.
+- [ ] Realtime produksi aktif: pastikan di Vercel **TIDAK** memasang `NEXT_PUBLIC_SUPABASE_REALTIME_ENABLED=false` (hanya dipakai untuk `.env.local` agar terhindar bug Node 24 lokal), serta cek publication `supabase_realtime` di Supabase Cloud.
+- [ ] GitHub Actions CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) lulus untuk `test:unit`, `next typegen`, `tsc --noEmit`, `lint`, `build`, dan `npm audit --omit=dev --audit-level=high` sebelum merge ke `main`.
+- [ ] Backup otomatis aktif di Supabase (Pro plan / setting Daily Backup & PITR bila diperlukan).
+- [ ] Kebijakan Auth Supabase siap: rate limit login aktif, password minimal kuat, dan review berkala akun tidak aktif (`is_active = false`).
+- [ ] PWA tablet Android terverifikasi: `/manifest.webmanifest` membalas `HTTP 200` (`application/manifest+json`) tanpa redirect login.
 
 ## 8. Rollback
 
@@ -106,8 +108,8 @@ Setelah Vercel kasih URL (mis. `https://inventory.example.com`):
 
 ## 9. Monitoring (rekomendasi)
 
-- **Logs**: Vercel Logs untuk runtime + Supabase Logs untuk Postgres &
-  Auth events.
-- **Performance**: Vercel Web Analytics (built-in).
-- **Error tracking** (opsional): Sentry — wrap `error.tsx` boundary kita
-  untuk kirim event.
+- **Logs**: Vercel Logs untuk runtime/server action + Supabase Logs untuk Postgres &
+  Auth events (`stock_opnames`, RPC error, dan failed auth).
+- **Performance**: Vercel Web Analytics (built-in) + Core Web Vitals di perangkat tablet.
+- **Error tracking** (opsional): Sentry — wrap boundary `src/app/(app)/error.tsx` dan `src/app/global-error.tsx`
+  untuk kirim event error dari perangkat kasir/tablet secara otomatis.

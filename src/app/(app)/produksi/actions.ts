@@ -3,7 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireSuperAdmin } from "@/lib/auth";
+import { isValidJakartaDate, parseJakartaDateTimeToIso } from "@/lib/format";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import type { KitchenOrderConfig } from "@/lib/production-kitchen-order";
 import type {
   ProductionFormState,
   StockEntryFormState,
@@ -36,6 +38,8 @@ const productionBatchSchema = z.object({
     .refine(isValidDateInput, "Tanggal produksi tidak valid"),
   items: z.array(productionItemSchema).min(1, "Minimal satu item"),
 }).superRefine((data, ctx) => {
+  const producedIso = parseJakartaDateTimeToIso(data.produced_at);
+  const producedMs = producedIso ? Date.parse(producedIso) : Number.NaN;
   const seen = new Set<string>();
   for (const [index, item] of data.items.entries()) {
     if (seen.has(item.product_id)) {
@@ -47,16 +51,30 @@ const productionBatchSchema = z.object({
       return;
     }
     seen.add(item.product_id);
+    if (item.expires_at && Number.isFinite(producedMs)) {
+      const expIso = parseJakartaDateTimeToIso(item.expires_at);
+      if (expIso && Date.parse(expIso) <= producedMs) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["items", index, "expires_at"],
+          message: "Waktu kedaluwarsa harus setelah waktu produksi.",
+        });
+        return;
+      }
+    }
   }
 });
 
 function isValidDateInput(value: string): boolean {
-  const time = new Date(value).getTime();
-  return Number.isFinite(time);
+  return parseJakartaDateTimeToIso(value) !== null;
 }
 
 function toIso(value: string): string {
-  return new Date(value).toISOString();
+  const iso = parseJakartaDateTimeToIso(value);
+  if (!iso) {
+    throw new Error("Format tanggal tidak valid.");
+  }
+  return iso;
 }
 
 export async function recordProductionBatchAction(
@@ -237,7 +255,9 @@ export async function voidProductionAction(
   const batch_id = (formData.get("batch_id") as string) ?? "";
   const reason = ((formData.get("reason") as string) ?? "").trim() || null;
 
-  if (!batch_id) return { ok: false, message: "Batch ID tidak valid." };
+  if (!z.string().uuid().safeParse(batch_id).success) {
+    return { ok: false, message: "Batch ID tidak valid." };
+  }
 
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.rpc("fn_void_production", {
@@ -250,4 +270,122 @@ export async function voidProductionAction(
   revalidatePath("/produksi");
   revalidatePath("/stok");
   return { ok: true, message: "Produksi berhasil dihapus." };
+}
+
+// ---------- Master Hari Libur Nasional (untuk Rencana Produksi) --------
+
+const holidaySchema = z.object({
+  holiday_date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Format tanggal harus YYYY-MM-DD")
+    .refine((v) => isValidJakartaDate(v), "Tanggal tidak valid"),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Nama hari libur minimal 2 karakter")
+    .max(120, "Nama hari libur maksimal 120 karakter"),
+});
+
+export type HolidayActionResult = {
+  ok: boolean;
+  message: string;
+};
+
+export async function saveNationalHolidayAction(input: {
+  holiday_date: string;
+  name: string;
+}): Promise<HolidayActionResult> {
+  await requireSuperAdmin();
+
+  const parsed = holidaySchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Data hari libur tidak valid.",
+    };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { error } = await supabase.from("national_holidays").upsert(
+    {
+      holiday_date: parsed.data.holiday_date,
+      name: parsed.data.name,
+    },
+    { onConflict: "holiday_date" },
+  );
+
+  if (error) return { ok: false, message: error.message };
+  revalidatePath("/produksi");
+  return {
+    ok: true,
+    message: `Hari libur ${parsed.data.holiday_date} disimpan.`,
+  };
+}
+
+export async function deleteNationalHolidayAction(
+  holidayDate: string,
+): Promise<HolidayActionResult> {
+  await requireSuperAdmin();
+
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(holidayDate) ||
+    !isValidJakartaDate(holidayDate)
+  ) {
+    return { ok: false, message: "Tanggal hari libur tidak valid." };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { error } = await supabase
+    .from("national_holidays")
+    .delete()
+    .eq("holiday_date", holidayDate);
+
+  if (error) return { ok: false, message: error.message };
+  revalidatePath("/produksi");
+  return { ok: true, message: `Hari libur ${holidayDate} dihapus.` };
+}
+
+// ---------- Konfigurasi Resep & Loyang Dapur ---------------------------
+
+const kitchenConfigSchema = z.object({
+  soBottomGrams: z.number().finite().min(0).max(10000),
+  soTopGrams: z.number().finite().min(0).max(10000),
+  spBottomGrams: z.number().finite().min(0).max(10000),
+  spTopGrams: z.number().finite().min(0).max(10000),
+  aoGrams: z.number().finite().min(0).max(10000),
+  apGrams: z.number().finite().min(0).max(10000),
+  boxesPerLoyang: z.number().int().min(1).max(100),
+  boluBoxesPerLoyang: z.number().int().min(1).max(100),
+  boluLoyangPerRecipe: z.number().int().min(1).max(20),
+  durianBoxesPerRecipe: z.number().int().min(1).max(50),
+  morningSharePct: z.number().int().min(10).max(90),
+  noteText: z.string().trim().max(300),
+});
+
+export async function saveKitchenOrderConfigAction(
+  input: KitchenOrderConfig,
+): Promise<{ ok: boolean; message: string }> {
+  const me = await requireSuperAdmin();
+
+  const parsed = kitchenConfigSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message: parsed.error.issues[0]?.message ?? "Pengaturan resep tidak valid.",
+    };
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { error } = await supabase.from("app_settings").upsert(
+    {
+      key: "production_kitchen_order",
+      value: parsed.data,
+      updated_by: me.id,
+    },
+    { onConflict: "key" },
+  );
+
+  if (error) return { ok: false, message: error.message };
+  revalidatePath("/produksi");
+  return { ok: true, message: "Pengaturan resep & loyang berhasil disimpan." };
 }

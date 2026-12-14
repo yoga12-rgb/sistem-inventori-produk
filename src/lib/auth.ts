@@ -1,5 +1,6 @@
 import "server-only";
 
+import { cache } from "react";
 import { redirect } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -21,25 +22,27 @@ export type CurrentUser = {
  * Read the current Supabase user + profile. Returns null if not signed in.
  * Use in pages where the proxy guard already runs and you just need data.
  */
-export async function getCurrentUser(): Promise<CurrentUser | null> {
-  const supabase = await createSupabaseServerClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return null;
+export const getCurrentUser = cache(
+  async (): Promise<CurrentUser | null> => {
+    const supabase = await createSupabaseServerClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return null;
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("id, full_name, role, outlet_id, is_active")
-    .eq("id", user.id)
-    .maybeSingle();
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("id, full_name, role, outlet_id, is_active")
+      .eq("id", user.id)
+      .maybeSingle();
 
-  return {
-    id: user.id,
-    email: user.email ?? null,
-    profile: (profile as Profile | null) ?? null,
-  };
-}
+    return {
+      id: user.id,
+      email: user.email ?? null,
+      profile: (profile as Profile | null) ?? null,
+    };
+  },
+);
 
 /**
  * Assert the current user is a Super Admin. Redirects to "/" otherwise.

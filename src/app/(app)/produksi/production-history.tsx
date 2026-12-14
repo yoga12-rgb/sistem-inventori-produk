@@ -8,18 +8,17 @@ import {
   useState,
   useActionState,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   ChevronLeft,
   ChevronRight,
   Pencil,
   RefreshCw,
   Trash2,
-  X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Modal } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
 import {
   TableBody,
@@ -32,6 +31,7 @@ import {
   formatDateTime,
   formatJakartaDateLong,
   formatNumber,
+  isValidJakartaDate,
   jakartaDayRangeIso,
   shiftJakartaDate,
   todayJakartaIso,
@@ -60,7 +60,9 @@ type Row = {
     remaining_qty: number;
     produced_at: string;
     expires_at: string | null;
+    notes: string | null;
   } | null;
+  voided?: boolean;
   product: {
     sku: string;
     name: string;
@@ -114,7 +116,15 @@ function dayRangeIso(date: string): { start: string; end: string } {
 
 // ---------- Edit Modal ------------------------------------------------
 
-function EditQtyModal({ row, onClose }: { row: Row; onClose: () => void }) {
+function EditQtyModal({
+  row,
+  onClose,
+  onSuccess,
+}: {
+  row: Row;
+  onClose: () => void;
+  onSuccess: () => void;
+}) {
   const toast = useToast();
 
   const [state, formAction, pending] = useActionState<
@@ -127,61 +137,41 @@ function EditQtyModal({ row, onClose }: { row: Row; onClose: () => void }) {
   useEffect(() => {
     if (!prevOkRef.current && state.ok) {
       toast.success("Qty produksi berhasil diubah.");
+      onSuccess();
       onClose();
     }
     prevOkRef.current = state.ok;
-  }, [state.ok, onClose, toast]);
+  }, [state.ok, onClose, onSuccess, toast]);
 
   const initialQty = row.batch?.initial_qty ?? row.quantity;
+  const cannotEdit = Boolean(row.voided);
 
-  // Jika batch sudah habis (voided/0), jangan tampilkan form edit
-  if (row.batch && row.batch.remaining_qty <= 0) {
-    return createPortal(
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-        <div className="w-full max-w-md rounded-xl border bg-card p-6 shadow-lg">
-          <div className="mb-4 flex items-center justify-between">
-            <h3 className="text-lg font-semibold">Edit qty produksi</h3>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md p-1 text-muted-foreground hover:bg-muted"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
+  return (
+    <Modal
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title="Edit qty produksi"
+      description={
+        cannotEdit
+          ? undefined
+          : `${row.product?.name ?? "—"} · ${row.product?.sku ?? ""}`
+      }
+      className="max-w-md"
+    >
+      {cannotEdit ? (
+        <div className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            Batch ini sudah tidak memiliki stok tersisa. Tidak dapat mengubah
-            qty.
+            Batch ini sudah dibatalkan/dihapus. Tidak dapat mengubah qty.
           </p>
-          <div className="mt-4 flex justify-end">
+          <div className="flex justify-end">
             <Button type="button" variant="outline" onClick={onClose}>
               Tutup
             </Button>
           </div>
         </div>
-      </div>,
-      document.body,
-    );
-  }
-
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="w-full max-w-md rounded-xl border bg-card p-6 shadow-lg">
-        <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-lg font-semibold">Edit qty produksi</h3>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-muted-foreground hover:bg-muted"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <p className="mb-4 text-sm text-muted-foreground">
-          {row.product?.name ?? "—"} · {row.product?.sku}
-        </p>
-
+      ) : (
         <form action={formAction}>
           <input type="hidden" name="batch_id" value={row.batch?.id ?? ""} />
 
@@ -228,9 +218,8 @@ function EditQtyModal({ row, onClose }: { row: Row; onClose: () => void }) {
             </Button>
           </div>
         </form>
-      </div>
-    </div>,
-    document.body,
+      )}
+    </Modal>
   );
 }
 
@@ -239,9 +228,11 @@ function EditQtyModal({ row, onClose }: { row: Row; onClose: () => void }) {
 function VoidProductionModal({
   row,
   onClose,
+  onSuccess,
 }: {
   row: Row;
   onClose: () => void;
+  onSuccess: () => void;
 }) {
   const toast = useToast();
 
@@ -255,98 +246,88 @@ function VoidProductionModal({
   useEffect(() => {
     if (!prevOkRef.current && state.ok) {
       toast.success("Produksi berhasil dihapus.");
+      onSuccess();
       onClose();
     }
     prevOkRef.current = state.ok;
-  }, [state.ok, onClose, toast]);
+  }, [state.ok, onClose, onSuccess, toast]);
 
-  // Jika batch sudah habis (voided/0), jangan tampilkan form hapus
-  if (row.batch && row.batch.remaining_qty <= 0) {
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-        <div className="w-full max-w-md rounded-xl border bg-card p-6 shadow-lg">
-          <div className="mb-4 flex items-center justify-between">
-            <h3 className="text-lg font-semibold">Hapus produksi</h3>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md p-1 text-muted-foreground hover:bg-muted"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
+  const alreadyVoided = Boolean(row.voided);
+  const depleted = !alreadyVoided && Boolean(row.batch && row.batch.remaining_qty <= 0);
+  const initialQty = row.batch?.initial_qty ?? row.quantity;
+  const remainingQty = row.batch?.remaining_qty ?? row.quantity;
+
+  return (
+    <Modal
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title="Hapus produksi"
+      className="max-w-md"
+    >
+      {alreadyVoided || depleted ? (
+        <div className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            Batch ini sudah dihapus sebelumnya. Tidak ada stok tersisa.
+            {alreadyVoided
+              ? "Batch produksi ini sudah dibatalkan/dihapus sebelumnya."
+              : "Sisa stok batch di dapur sudah 0 (sudah ditransfer atau terpakai), sehingga tidak ada sisa stok yang bisa dihapus."}
           </p>
-          <div className="mt-4 flex justify-end">
+          <div className="flex justify-end">
             <Button type="button" variant="outline" onClick={onClose}>
               Tutup
             </Button>
           </div>
         </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="w-full max-w-md rounded-xl border bg-card p-6 shadow-lg">
-        <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-lg font-semibold">Hapus produksi</h3>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md p-1 text-muted-foreground hover:bg-muted"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <p className="mb-2 text-sm">Yakin ingin menghapus produksi berikut?</p>
-        <div className="mb-4 rounded-md bg-muted p-3 text-sm">
-          <p>
-            <strong>{row.product?.name ?? "—"}</strong> · {row.product?.sku}
-          </p>
-          <p>
-            Qty: <strong>{formatNumber(row.quantity)}</strong>{" "}
-            {row.product?.unit}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            Waktu: {formatDateTime(row.occurred_at)}
-          </p>
-        </div>
-
-        <form action={formAction}>
-          <input type="hidden" name="batch_id" value={row.batch?.id ?? ""} />
-
-          <label className="mb-4 flex flex-col gap-1.5">
-            <span className="text-sm font-medium">
-              Alasan <span className="text-muted-foreground">(opsional)</span>
-            </span>
-            <input
-              type="text"
-              name="reason"
-              placeholder="Misal: produksi ganda"
-              maxLength={500}
-              className="h-10 rounded-md border border-input bg-background px-3 text-base"
-            />
-          </label>
-
-          {state && !state.ok && state.message ? (
-            <p className="mb-3 text-sm text-destructive">{state.message}</p>
-          ) : null}
-
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={onClose}>
-              Batal
-            </Button>
-            <Button type="submit" variant="destructive" disabled={pending}>
-              {pending ? "Menghapus…" : "Ya, hapus"}
-            </Button>
+      ) : (
+        <>
+          <p className="mb-2 text-sm">Yakin ingin menghapus produksi berikut?</p>
+          <div className="mb-4 rounded-md bg-muted p-3 text-sm">
+            <p>
+              <strong>{row.product?.name ?? "—"}</strong> · {row.product?.sku}
+            </p>
+            <p>
+              Qty produksi: <strong>{formatNumber(initialQty)}</strong>{" "}
+              {row.product?.unit} · Sisa di dapur:{" "}
+              <strong>{formatNumber(remainingQty)}</strong> {row.product?.unit}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Waktu: {formatDateTime(row.occurred_at)}
+            </p>
           </div>
-        </form>
-      </div>
-    </div>
+
+          <form action={formAction}>
+            <input type="hidden" name="batch_id" value={row.batch?.id ?? ""} />
+
+            <label className="mb-4 flex flex-col gap-1.5">
+              <span className="text-sm font-medium">
+                Alasan <span className="text-muted-foreground">(opsional)</span>
+              </span>
+              <input
+                type="text"
+                name="reason"
+                placeholder="Misal: produksi ganda"
+                maxLength={500}
+                className="h-10 rounded-md border border-input bg-background px-3 text-base"
+              />
+            </label>
+
+            {state && !state.ok && state.message ? (
+              <p className="mb-3 text-sm text-destructive">{state.message}</p>
+            ) : null}
+
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={onClose}>
+                Batal
+              </Button>
+              <Button type="submit" variant="destructive" disabled={pending}>
+                {pending ? "Menghapus…" : "Ya, hapus"}
+              </Button>
+            </div>
+          </form>
+        </>
+      )}
+    </Modal>
   );
 }
 
@@ -363,37 +344,55 @@ export function ProductionHistory({
 }) {
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
 
-  const [date, setDate] = useState<string>(todayLocalIso());
+  const [date, setDate] = useState<string>(() => todayLocalIso());
   const [locationId, setLocationId] = useState<string | "all">(
-    () =>
-      readSavedFilter()?.locationId ??
-      defaultLocationId ??
+    defaultLocationId ??
       (centralKitchens.length === 1 ? centralKitchens[0].id : "all"),
   );
+  const [filterReady, setFilterReady] = useState(false);
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
-  const [pageSize, setPageSize] = useState<number | null>(null);
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const generationRef = useRef(0);
+  const pageSizeRef = useRef(MIN_PAGE_SIZE);
 
   // Modal state
   const [editTarget, setEditTarget] = useState<Row | null>(null);
   const [voidTarget, setVoidTarget] = useState<Row | null>(null);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    const syncId = window.setTimeout(() => {
+      const saved = readSavedFilter();
+      if (
+        saved?.locationId &&
+        (saved.locationId === "all" ||
+          centralKitchens.some((l) => l.id === saved.locationId))
+      ) {
+        setLocationId(saved.locationId);
+      }
+      setFilterReady(true);
+    }, 0);
+    return () => window.clearTimeout(syncId);
+  }, [centralKitchens]);
+
+  useEffect(() => {
+    if (!filterReady || typeof window === "undefined") return;
     window.localStorage.setItem(
       FILTER_KEY,
       JSON.stringify({ locationId } satisfies FilterState),
     );
-  }, [locationId]);
+  }, [filterReady, locationId]);
 
   const fetchRows = useCallback(
     async (from: number, limit: number) => {
+      if (!isValidJakartaDate(date)) {
+        return { data: [] as Row[], error: null };
+      }
       const to = from + limit - 1;
       const { start, end } = dayRangeIso(date);
       let query = supabase
@@ -401,7 +400,7 @@ export function ProductionHistory({
         .select(
           `
             id, occurred_at, quantity, notes,
-            batch:stock_batches!stock_movements_batch_id_fkey(id, initial_qty, remaining_qty, produced_at, expires_at),
+            batch:stock_batches!stock_movements_batch_id_fkey(id, initial_qty, remaining_qty, produced_at, expires_at, notes),
             product:products(sku, name, unit, is_perishable),
             location:locations(id, code, name),
             actor:profiles(full_name)
@@ -423,7 +422,36 @@ export function ProductionHistory({
         );
       }
 
-      return await query;
+      const res = await query;
+      if (res.error || !res.data) {
+        return { data: null, error: res.error };
+      }
+
+      const rawRows = res.data as unknown as Row[];
+      const batchIds = rawRows
+        .map((r) => r.batch?.id)
+        .filter((id): id is string => Boolean(id));
+      let voidedIds = new Set<string>();
+      if (batchIds.length > 0) {
+        const { data: voids } = await supabase
+          .from("stock_movements")
+          .select("batch_id")
+          .in("batch_id", batchIds)
+          .eq("reference_type", "production_void");
+        voidedIds = new Set(
+          ((voids ?? []) as Array<{ batch_id: string | null }>)
+            .map((v) => v.batch_id)
+            .filter((id): id is string => Boolean(id)),
+        );
+      }
+
+      return {
+        data: rawRows.map((r) => ({
+          ...r,
+          voided: Boolean(r.batch?.id && voidedIds.has(r.batch.id)),
+        })),
+        error: null,
+      };
     },
     [centralKitchens, date, locationId, supabase],
   );
@@ -433,17 +461,21 @@ export function ProductionHistory({
     const node = scrollAreaRef.current;
     if (!node) return;
 
+    const computePageSize = () => {
+      const visibleRows = Math.ceil(node.clientHeight / ESTIMATED_ROW_HEIGHT);
+      pageSizeRef.current = Math.max(
+        MIN_PAGE_SIZE,
+        visibleRows + OVERSCAN_ROWS,
+      );
+    };
+
+    computePageSize();
     let frame: number | null = null;
     const measure = () => {
       if (frame !== null) window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        const visibleRows = Math.ceil(node.clientHeight / ESTIMATED_ROW_HEIGHT);
-        const next = Math.max(MIN_PAGE_SIZE, visibleRows + OVERSCAN_ROWS);
-        setPageSize((prev) => (prev === next ? prev : next));
-      });
+      frame = window.requestAnimationFrame(computePageSize);
     };
 
-    measure();
     const resizeObserver = new ResizeObserver(measure);
     resizeObserver.observe(node);
 
@@ -454,8 +486,9 @@ export function ProductionHistory({
   }, [active]);
 
   useEffect(() => {
-    if (!active || pageSize === null) return;
+    if (!active || !filterReady) return;
 
+    const gen = ++generationRef.current;
     let cancelled = false;
     const timer = setTimeout(() => {
       void (async () => {
@@ -466,18 +499,29 @@ export function ProductionHistory({
         setStale(false);
         scrollAreaRef.current?.scrollTo({ top: 0 });
 
-        const { data, error } = await fetchRows(0, pageSize);
-        if (cancelled) return;
-        if (error) {
-          setError(error.message);
-          setLoading(false);
-          return;
-        }
+        try {
+          const initialSize = pageSizeRef.current;
+          const { data, error } = await fetchRows(0, initialSize);
+          if (cancelled || gen !== generationRef.current) return;
+          if (error) {
+            setError(error.message);
+            return;
+          }
 
-        const nextRows = (data ?? []) as unknown as Row[];
-        setRows(nextRows);
-        setHasMore(nextRows.length === pageSize);
-        setLoading(false);
+          const nextRows = (data ?? []) as unknown as Row[];
+          setRows(nextRows);
+          setHasMore(nextRows.length === initialSize);
+        } catch (err) {
+          if (!cancelled && gen === generationRef.current) {
+            setError(
+              err instanceof Error ? err.message : "Gagal memuat riwayat produksi",
+            );
+          }
+        } finally {
+          if (!cancelled && gen === generationRef.current) {
+            setLoading(false);
+          }
+        }
       })();
     }, 0);
 
@@ -485,28 +529,51 @@ export function ProductionHistory({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [active, fetchRows, pageSize]);
+  }, [active, filterReady, fetchRows]);
 
   const loadMore = useCallback(async () => {
-    if (pageSize === null || loadingMore || loading || !hasMore) return;
+    if (loadingMore || loading || !hasMore) return;
+    const step = pageSizeRef.current;
+    const gen = generationRef.current;
     setLoadingMore(true);
     setError(null);
 
-    const { data, error } = await fetchRows(rows.length, pageSize);
-    if (error) {
-      setError(error.message);
-      setLoadingMore(false);
-      return;
-    }
+    try {
+      const { data, error } = await fetchRows(rows.length, step);
+      if (gen !== generationRef.current) return;
+      if (error) {
+        setError(error.message);
+        return;
+      }
 
-    const nextRows = (data ?? []) as unknown as Row[];
-    setRows((prev) => [...prev, ...nextRows]);
-    setHasMore(nextRows.length === pageSize);
-    setLoadingMore(false);
-  }, [fetchRows, hasMore, loading, loadingMore, pageSize, rows.length]);
+      const nextRows = (data ?? []) as unknown as Row[];
+      setRows((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const uniqueNext = nextRows.filter((item) => {
+          if (seen.has(item.id)) return false;
+          seen.add(item.id);
+          return true;
+        });
+        return [...prev, ...uniqueNext];
+      });
+      setHasMore(nextRows.length === step);
+    } catch (err) {
+      if (gen === generationRef.current) {
+        setError(
+          err instanceof Error ? err.message : "Gagal memuat baris tambahan.",
+        );
+      }
+    } finally {
+      if (gen === generationRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  }, [fetchRows, hasMore, loading, loadingMore, rows.length]);
 
   const refresh = useCallback(async () => {
-    if (!active || pageSize === null) return;
+    if (!active) return;
+    const initialSize = pageSizeRef.current;
+    const gen = ++generationRef.current;
     setLoading(true);
     setRows([]);
     setHasMore(true);
@@ -514,18 +581,29 @@ export function ProductionHistory({
     setStale(false);
     scrollAreaRef.current?.scrollTo({ top: 0 });
 
-    const { data, error } = await fetchRows(0, pageSize);
-    if (error) {
-      setError(error.message);
-      setLoading(false);
-      return;
-    }
+    try {
+      const { data, error } = await fetchRows(0, initialSize);
+      if (gen !== generationRef.current) return;
+      if (error) {
+        setError(error.message);
+        return;
+      }
 
-    const nextRows = (data ?? []) as unknown as Row[];
-    setRows(nextRows);
-    setHasMore(nextRows.length === pageSize);
-    setLoading(false);
-  }, [active, fetchRows, pageSize]);
+      const nextRows = (data ?? []) as unknown as Row[];
+      setRows(nextRows);
+      setHasMore(nextRows.length === initialSize);
+    } catch (err) {
+      if (gen === generationRef.current) {
+        setError(
+          err instanceof Error ? err.message : "Gagal memuat riwayat produksi",
+        );
+      }
+    } finally {
+      if (gen === generationRef.current) {
+        setLoading(false);
+      }
+    }
+  }, [active, fetchRows]);
 
   useEffect(() => {
     const node = sentinelRef.current;
@@ -577,12 +655,15 @@ export function ProductionHistory({
     };
   }, [supabase, active, refresh]);
 
-  const totalQty = rows.reduce(
-    (sum, r) => sum + Number(r.batch?.initial_qty ?? r.quantity ?? 0),
-    0,
-  );
-  const productCount = new Set(rows.map((r) => r.product?.sku).filter(Boolean))
-    .size;
+  const totalQty = rows
+    .filter((r) => !r.voided)
+    .reduce((sum, r) => sum + Number(r.batch?.initial_qty ?? r.quantity ?? 0), 0);
+  const productCount = new Set(
+    rows
+      .filter((r) => !r.voided)
+      .map((r) => r.product?.sku)
+      .filter(Boolean),
+  ).size;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -734,10 +815,17 @@ export function ProductionHistory({
                       )}
                     </TableCell>
                     <TableCell className="text-right tabular-nums font-medium">
-                      {formatNumber(Number(r.batch?.initial_qty ?? r.quantity))}{" "}
-                      <span className="text-xs text-muted-foreground">
-                        {r.product?.unit}
+                      <span className={r.voided ? "line-through text-muted-foreground" : undefined}>
+                        {formatNumber(Number(r.batch?.initial_qty ?? r.quantity))}{" "}
+                        <span className="text-xs text-muted-foreground">
+                          {r.product?.unit}
+                        </span>
                       </span>
+                      {r.voided ? (
+                        <Badge variant="danger" className="ml-2 text-[10px]">
+                          Dibatalkan
+                        </Badge>
+                      ) : null}
                     </TableCell>
                     <TableCell className="whitespace-nowrap text-sm">
                       {r.product?.is_perishable && r.batch?.expires_at
@@ -748,27 +836,31 @@ export function ProductionHistory({
                       {r.actor?.full_name ?? "—"}
                     </TableCell>
                     <TableCell className="max-w-xs text-xs text-muted-foreground line-clamp-1">
-                      {r.notes ?? "—"}
+                      {r.batch?.notes || r.notes || "—"}
                     </TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          title="Edit qty"
-                          onClick={() => setEditTarget(r)}
-                          className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Hapus produksi"
-                          onClick={() => setVoidTarget(r)}
-                          className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
+                      {r.voided ? (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            title="Edit qty"
+                            onClick={() => setEditTarget(r)}
+                            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Hapus produksi"
+                            onClick={() => setVoidTarget(r)}
+                            className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))
@@ -812,19 +904,15 @@ export function ProductionHistory({
       {editTarget && (
         <EditQtyModal
           row={editTarget}
-          onClose={() => {
-            setEditTarget(null);
-            void refresh();
-          }}
+          onClose={() => setEditTarget(null)}
+          onSuccess={() => void refresh()}
         />
       )}
       {voidTarget && (
         <VoidProductionModal
           row={voidTarget}
-          onClose={() => {
-            setVoidTarget(null);
-            void refresh();
-          }}
+          onClose={() => setVoidTarget(null)}
+          onSuccess={() => void refresh()}
         />
       )}
     </div>

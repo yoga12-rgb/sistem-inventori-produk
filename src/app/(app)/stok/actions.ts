@@ -113,5 +113,6 @@ export async function recordDisposalAction(
   revalidatePath("/eod");
   revalidatePath("/matrix");
   revalidatePath("/aktivitas");
+  revalidatePath("/");
   return { ok: true, message: "Stok dibuang." };
 }

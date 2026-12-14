@@ -9,7 +9,7 @@
 | Styling   | Tailwind CSS v4 + design tokens (light/dark)   |
 | Backend   | Supabase (PostgreSQL, Auth, Realtime)          |
 | Form      | Server Actions + `useActionState` + Zod v4     |
-| Theming   | `next-themes` (class strategy)                 |
+| Theming   | Custom `ThemeProvider` + `ThemeScript` (class strategy, anti-flicker) |
 | Hosting   | Vercel                                         |
 
 ## Catatan penting Next.js 16
@@ -34,39 +34,52 @@
 ```
 src/
 ├─ app/                              # Next.js App Router
-│  ├─ layout.tsx                     # ThemeProvider + viewport (tablet-first)
+│  ├─ layout.tsx                     # ThemeProvider + PWA viewport (Android tablet-first)
+│  ├─ manifest.ts                    # Web App Manifest (standalone PWA)
 │  ├─ globals.css                    # Tailwind v4 + design tokens (orange primary)
+│  ├─ global-error.tsx & error.tsx   # Root error boundaries
+│  ├─ not-found.tsx                  # Custom 404
 │  ├─ login/                         # Halaman publik
 │  │  ├─ page.tsx                    # async searchParams (Next 16)
 │  │  └─ login-form.tsx              # Client form (RHF + Zod)
+│  ├─ logout/route.ts                # Session sign-out handler
 │  └─ (app)/                         # Route group: semua halaman privat
 │     ├─ layout.tsx                  # Memuat AppShell + cek session + MasterDataProvider
-│     ├─ actions.ts                  # signOutAction
+│     ├─ error.tsx & loading.tsx     # Segment error boundary & fallback
 │     ├─ page.tsx                    # Dashboard (stat ringkas + expired banner + transfer inbox)
 │     ├─ stok/                       # View stok per lokasi + disposal modal
 │     ├─ produksi/                   # Catat produksi (perishable) + stok masuk (non-perishable) + riwayat
-│     ├─ penjualan/                  # POS-style layout (grid kiri + cart kanan)
+│     ├─ initial-stock/              # Go-live initial stock multi-item
+│     ├─ penjualan/                  # POS-style layout (2 kolom mulai md:, draft cart sessionStorage)
 │     ├─ transfer/                   # Daftar, buat, detail, edit pending, konfirmasi parsial
 │     ├─ eod/                        # End of Day Report + share WhatsApp
-│     ├─ matrix/                     # Inventory Matrix harian
-│     ├─ aktivitas/                  # Log aktivitas (200 movement terbaru)
+│     ├─ matrix/                     # Inventory Matrix harian (kolom Produk sticky kiri)
+│     ├─ aktivitas/                  # Log aktivitas (infinite scroll paginated)
+│     ├─ tentang/                    # Halaman info sistem
 │     └─ master/
 │        ├─ outlets/                 # CRUD locations
 │        ├─ categories/              # CRUD product_categories
 │        ├─ products/                # CRUD products
 │        └─ users/                   # CRUD profiles + auth users (admin client)
 ├─ components/
-│  ├─ app-shell.tsx                  # Sidebar nav + header + sign-out + slot aksi
+│  ├─ app-shell.tsx                  # Sidebar rail/nav + single responsive topbar + sign-out
 │  ├─ master-data-provider.tsx       # Master data in-memory (locations + categories + products)
-│  ├─ register-page-action.tsx       # Slot outlet untuk aksi halaman di top bar
-│  ├─ transfer-inbox.tsx             # Provider notifikasi transfer pending masuk
+│  ├─ offline-banner.tsx             # Indikator status offline untuk tablet
+│  ├─ page-action-slot.tsx           # Slot context untuk aksi halaman di top bar
+│  ├─ register-page-action.tsx       # Wrapper deklaratif registrasi aksi top bar
+│  ├─ topbar-page-info.tsx           # Judul halaman & panduan cepat (ⓘ)
+│  ├─ transfer-inbox.tsx             # Provider badge transfer pending masuk/keluar
+│  ├─ transfer-notifier.tsx          # Notifikasi toast realtime/polling untuk transfer
+│  ├─ viewport-table.tsx             # Tabel fixed-height + sticky header + lazy infinite scroll
 │  ├─ theme-provider.tsx
+│  ├─ theme-script.tsx               # Script pre-hydration theme & sidebar collapsed state
 │  ├─ theme-toggle.tsx
 │  └─ ui/                            # Primitives (shadcn-style)
 │     ├─ button.tsx, input.tsx, label.tsx, textarea.tsx
-│     ├─ select.tsx, switch.tsx, badge.tsx, card.tsx
-│     ├─ table.tsx, modal.tsx, form-field.tsx
-│     ├─ empty-state.tsx, toast.tsx
+│     ├─ select.tsx, search-select.tsx, switch.tsx
+│     ├─ badge.tsx, category-badge.tsx, card.tsx
+│     ├─ table.tsx, tabs.tsx, modal.tsx, sheet.tsx
+│     ├─ form-field.tsx, empty-state.tsx, skeleton.tsx, toast.tsx
 ├─ lib/
 │  ├─ env.ts                         # Akses env yang aman + error helpful
 │  ├─ utils.ts                       # cn() – class merger

@@ -34,15 +34,38 @@ export type UserFormState = {
   >;
 };
 
-function validateRoleOutlet(
+async function validateCashierOutlet(
+  supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>,
   role: "super_admin" | "cashier",
-  outlet_id: string | null,
-): string | null {
-  if (role === "cashier" && !outlet_id) {
+  outletId: string | null,
+  requireActiveLocation = true,
+): Promise<string | null> {
+  if (role === "cashier" && !outletId) {
     return "Kasir wajib ditugaskan ke satu outlet.";
+  }
+  if (role === "cashier" && outletId) {
+    const { data: loc, error } = await supabase
+      .from("locations")
+      .select("id, type, is_active")
+      .eq("id", outletId)
+      .maybeSingle();
+    if (error || !loc || loc.type !== "outlet") {
+      return "Outlet kasir harus berupa cabang outlet yang valid.";
+    }
+    if (requireActiveLocation && !loc.is_active) {
+      return "Outlet kasir harus berupa cabang outlet yang aktif.";
+    }
   }
   return null;
 }
+
+const resetPasswordSchema = z.object({
+  id: z.string().uuid("ID pengguna tidak valid."),
+  password: z
+    .string()
+    .min(8, "Password minimal 8 karakter.")
+    .max(128, "Password maksimal 128 karakter."),
+});
 
 /**
  * Super Admin creates a new user via the service-role admin client, then
@@ -76,12 +99,17 @@ export async function createUserAction(
   }
   const data = parsed.data;
 
-  const roleErr = validateRoleOutlet(data.role, data.outlet_id);
+  const supabase = await createSupabaseServerClient();
+  const roleErr = await validateCashierOutlet(
+    supabase,
+    data.role,
+    data.outlet_id,
+  );
   if (roleErr) {
     return {
       ok: false,
       message: roleErr,
-      fieldErrors: { outlet_id: "Pilih outlet" },
+      fieldErrors: { outlet_id: "Pilih outlet valid" },
     };
   }
 
@@ -94,6 +122,17 @@ export async function createUserAction(
   });
   if (createErr || !created.user) {
     return { ok: false, message: createErr?.message ?? "Gagal membuat akun." };
+  }
+
+  if (!data.is_active) {
+    const { error: banErr } = await admin.auth.admin.updateUserById(
+      created.user.id,
+      { ban_duration: "876000h" },
+    );
+    if (banErr) {
+      await admin.auth.admin.deleteUser(created.user.id);
+      return { ok: false, message: banErr.message };
+    }
   }
 
   const { error: profileErr } = await admin.from("profiles").insert({
@@ -118,7 +157,7 @@ export async function updateUserAction(
   _prev: UserFormState,
   formData: FormData,
 ): Promise<UserFormState> {
-  await requireSuperAdmin();
+  const me = await requireSuperAdmin();
 
   const raw = {
     id: (formData.get("id") as string) ?? "",
@@ -139,16 +178,44 @@ export async function updateUserAction(
   }
   const data = parsed.data;
 
-  const roleErr = validateRoleOutlet(data.role, data.outlet_id);
-  if (roleErr) {
+  if (data.id === me.id && (!data.is_active || data.role !== "super_admin")) {
     return {
       ok: false,
-      message: roleErr,
-      fieldErrors: { outlet_id: "Pilih outlet" },
+      message:
+        "Anda tidak dapat menonaktifkan atau menurunkan peran akun Anda sendiri.",
     };
   }
 
   const supabase = await createSupabaseServerClient();
+  const roleErr = await validateCashierOutlet(
+    supabase,
+    data.role,
+    data.outlet_id,
+    data.is_active,
+  );
+  if (roleErr) {
+    return {
+      ok: false,
+      message: roleErr,
+      fieldErrors: { outlet_id: "Pilih outlet valid" },
+    };
+  }
+
+  const { data: existingProfile } = await supabase
+    .from("profiles")
+    .select("is_active")
+    .eq("id", data.id)
+    .maybeSingle();
+  const prevIsActive = existingProfile?.is_active ?? data.is_active;
+
+  const admin = createSupabaseAdminClient();
+  const { error: banErr } = await admin.auth.admin.updateUserById(data.id, {
+    ban_duration: data.is_active ? "none" : "876000h",
+  });
+  if (banErr) {
+    return { ok: false, message: banErr.message };
+  }
+
   const { error } = await supabase
     .from("profiles")
     .update({
@@ -159,9 +226,16 @@ export async function updateUserAction(
     })
     .eq("id", data.id);
 
-  if (error) return { ok: false, message: error.message };
+  if (error) {
+    // Rollback status ban auth agar tidak split-brain dengan public.profiles.
+    await admin.auth.admin.updateUserById(data.id, {
+      ban_duration: prevIsActive ? "none" : "876000h",
+    });
+    return { ok: false, message: error.message };
+  }
 
   revalidatePath("/master/users");
+  revalidatePath("/", "layout");
   return { ok: true, message: "Profil diperbarui." };
 }
 
@@ -170,19 +244,26 @@ export async function resetUserPasswordAction(
   formData: FormData,
 ): Promise<UserFormState> {
   await requireSuperAdmin();
-  const id = (formData.get("id") as string) ?? "";
-  const password = (formData.get("password") as string) ?? "";
+  const raw = {
+    id: (formData.get("id") as string) ?? "",
+    password: (formData.get("password") as string) ?? "",
+  };
 
-  if (!id) return { ok: false, message: "ID tidak ditemukan." };
-  if (password.length < 8)
+  const parsed = resetPasswordSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const isPasswordErr = issue?.path[0] === "password";
     return {
       ok: false,
-      message: "Password minimal 8 karakter.",
-      fieldErrors: { password: "Min. 8 karakter" },
+      message: issue?.message ?? "Input tidak valid.",
+      fieldErrors: isPasswordErr ? { password: issue.message } : undefined,
     };
+  }
 
   const admin = createSupabaseAdminClient();
-  const { error } = await admin.auth.admin.updateUserById(id, { password });
+  const { error } = await admin.auth.admin.updateUserById(parsed.data.id, {
+    password: parsed.data.password,
+  });
   if (error) return { ok: false, message: error.message };
 
   return { ok: true, message: "Password di-reset." };

@@ -104,32 +104,57 @@ const EXACT: Record<string, PageInfoEntry> = {
     ],
   },
 
-  "/produksi": {
+  "/opname": {
     eyebrow: "Operasional",
-    title: "Produksi & Stok Masuk",
+    title: "Stock Opname",
     summary:
-      "Catat batch perishable di Central Pastry & pemasukan stok non-perishable.",
+      "Cocokkan stok fisik di outlet/CP terhadap stok sistem lalu catat selisihnya secara atomik.",
     features: [
       {
-        title: "Catat produksi",
+        title: "Perbandingan otomatis",
+        desc: "Stok sistem ditampilkan langsung di samping kolom stok fisik, termasuk selisih (+) atau (-).",
+      },
+      {
+        title: "Adjustment FIFO aman",
+        desc: "Selisih kurang memotong batch secara FIFO; selisih lebih menambah batch baru & tercatat di Aktivitas.",
+      },
+      {
+        title: "Riwayat opname",
+        desc: "Lihat catatan sesi opname terdahulu lengkap dengan detail selisih per item.",
+      },
+    ],
+    tips: [
+      "Produk yang kolom stok fisiknya dikosongkan tidak akan diubah (dilewati).",
+      "Kasir otomatis terkunci ke outlet miliknya sendiri.",
+    ],
+  },
+
+  "/produksi": {
+    eyebrow: "Operasional",
+    title: "Produksi & Rencana Produksi",
+    summary:
+      "Hitung saran pesanan produksi 2x sehari (07:00 & 15:00 WIB) dari histori jual, lalu catat batch produksi.",
+    features: [
+      {
+        title: "Rencana produksi (07:00 & 15:00 WIB)",
+        desc: "Prediksi kemampuan jual tiap outlet memisahkan Weekday vs Weekend/Hari Libur Nasional, dikurangi stok & transfer OTW.",
+      },
+      {
+        title: "Kirim WA & 1-klik Catat Produksi",
+        desc: "Edit jumlah manual per outlet, salin/kirim ke WhatsApp dapur, atau muat otomatis ke form Catat produksi.",
+      },
+      {
+        title: "Catat produksi & Stok masuk",
         desc: "Multi-varian per submission. Expiry terisi otomatis dari shelf life produk.",
       },
       {
-        title: "Stok masuk (non-perishable)",
-        desc: "Pemasukan kemasan/kardus ke lokasi mana pun, default Central Pastry.",
-      },
-      {
         title: "Riwayat produksi",
-        desc: "Tabel batch per tanggal dengan filter lokasi, persisten di browser.",
-      },
-      {
-        title: "Realtime",
-        desc: "Tab Riwayat menerima update otomatis saat ada batch baru tercatat.",
+        desc: "Tabel batch per tanggal dengan filter lokasi & pembaruan realtime.",
       },
     ],
     tips: [
       "Tab disimpan di localStorage — tab terakhir terbuka saat halaman dibuka lagi.",
-      "Riwayat hanya fetch saat tab Riwayat aktif (hemat bandwidth).",
+      "Kelola tanggal merah & cuti bersama lewat tombol Hari Libur di tab Rencana produksi.",
     ],
   },
 
@@ -254,7 +279,7 @@ const EXACT: Record<string, PageInfoEntry> = {
 
   "/matrix": {
     eyebrow: "Laporan",
-    title: "Inventory Matrix",
+    title: "Matriks Stok",
     summary:
       "Stok awal, masuk, terjual, transfer, dan stok akhir per produk × lokasi untuk satu tanggal.",
     features: [

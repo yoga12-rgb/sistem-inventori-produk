@@ -53,6 +53,7 @@ export function UsersBoard({ users }: { users: UserRow[] }) {
     <ViewportTable
       rows={filtered}
       columns={columns}
+      resetKey={`${query}:${role}:${status}`}
       getRowKey={(u) => u.id}
       empty={
         <div className="py-10 text-center text-sm text-muted-foreground">

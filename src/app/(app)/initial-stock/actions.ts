@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireSuperAdmin } from "@/lib/auth";
+import { parseJakartaDateTimeToIso } from "@/lib/format";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 // ---------- Schema ---------------------------------------------------------
@@ -87,8 +88,17 @@ export async function recordInitialStockAction(
   );
 
   const itemErrors: { index: number; message: string }[] = [];
+  const parsedDates: { produced_at: string | null; expires_at: string | null }[] =
+    [];
   for (let i = 0; i < data.items.length; i++) {
     const item = data.items[i];
+    const producedIso = item.produced_at
+      ? parseJakartaDateTimeToIso(item.produced_at)
+      : null;
+    const expiresIso = item.expires_at
+      ? parseJakartaDateTimeToIso(item.expires_at)
+      : null;
+
     if (!locationIds.has(item.location_id)) {
       itemErrors.push({
         index: i,
@@ -104,7 +114,28 @@ export async function recordInitialStockAction(
         index: i,
         message: "Tanggal produksi wajib untuk produk perishable",
       });
+    } else if (item.produced_at && !producedIso) {
+      itemErrors.push({
+        index: i,
+        message: "Tanggal produksi tidak valid",
+      });
+    } else if (item.expires_at && !expiresIso) {
+      itemErrors.push({
+        index: i,
+        message: "Tanggal kedaluwarsa tidak valid",
+      });
+    } else if (
+      productMap.get(item.product_id) &&
+      producedIso &&
+      expiresIso &&
+      new Date(expiresIso).getTime() <= new Date(producedIso).getTime()
+    ) {
+      itemErrors.push({
+        index: i,
+        message: "Tanggal kedaluwarsa harus setelah tanggal produksi",
+      });
     }
+    parsedDates.push({ produced_at: producedIso, expires_at: expiresIso });
   }
 
   if (itemErrors.length > 0) {
@@ -116,14 +147,12 @@ export async function recordInitialStockAction(
   }
 
   // Semua item valid — tulis sekaligus.
-  const itemsForRpc = data.items.map((item) => ({
+  const itemsForRpc = data.items.map((item, i) => ({
     location_id: item.location_id,
     product_id: item.product_id,
     quantity: item.quantity,
-    produced_at: item.produced_at
-      ? new Date(item.produced_at).toISOString()
-      : null,
-    expires_at: item.expires_at ? new Date(item.expires_at).toISOString() : null,
+    produced_at: parsedDates[i].produced_at,
+    expires_at: parsedDates[i].expires_at,
     notes: item.notes,
   }));
 
@@ -134,6 +163,10 @@ export async function recordInitialStockAction(
 
   revalidatePath("/stok");
   revalidatePath("/initial-stock");
+  revalidatePath("/matrix");
+  revalidatePath("/eod");
+  revalidatePath("/aktivitas");
+  revalidatePath("/");
 
   if (writeError) {
     return {

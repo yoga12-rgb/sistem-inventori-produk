@@ -27,6 +27,8 @@ export function ViewportTable<T>({
   getRowKey,
   renderRow,
   rowEstimate = ESTIMATED_ROW_HEIGHT,
+  resetKey,
+  className,
 }: {
   rows: T[];
   columns: Column[];
@@ -35,18 +37,30 @@ export function ViewportTable<T>({
   getRowKey: (row: T) => string;
   renderRow: (row: T) => React.ReactNode;
   rowEstimate?: number;
+  resetKey?: string | number;
+  className?: string;
 }) {
   const scrollAreaRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const [pageSize, setPageSize] = useState(MIN_PAGE_SIZE);
   const [visibleCount, setVisibleCount] = useState(MIN_PAGE_SIZE);
+  const prevResetKeyRef = useRef(resetKey);
 
   useEffect(() => {
+    const resetChanged = prevResetKeyRef.current !== resetKey;
+    prevResetKeyRef.current = resetKey;
+    if (resetChanged && scrollAreaRef.current) {
+      scrollAreaRef.current.scrollTop = 0;
+    }
     const timer = setTimeout(() => {
-      setVisibleCount(pageSize ?? 0);
+      setVisibleCount((prev) =>
+        resetChanged ? pageSize : Math.max(prev, pageSize),
+      );
     }, 0);
     return () => clearTimeout(timer);
-  }, [pageSize, rows]);
+  }, [pageSize, resetKey]);
+
+  const hasRows = rows.length > 0;
 
   useEffect(() => {
     const node = scrollAreaRef.current;
@@ -70,7 +84,7 @@ export function ViewportTable<T>({
       if (frame !== null) window.cancelAnimationFrame(frame);
       resizeObserver.disconnect();
     };
-  }, [rowEstimate]);
+  }, [rowEstimate, hasRows]);
 
   useEffect(() => {
     const node = sentinelRef.current;
@@ -86,7 +100,7 @@ export function ViewportTable<T>({
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [pageSize, rows.length]);
+  }, [pageSize, rows.length, visibleCount]);
 
   const visibleRows = useMemo(
     () => rows.slice(0, visibleCount),
@@ -94,7 +108,12 @@ export function ViewportTable<T>({
   );
 
   return (
-    <div className="flex h-[calc(100dvh-10.5rem)] min-h-[26rem] flex-col gap-4 lg:h-[calc(100dvh-8rem)]">
+    <div
+      className={cn(
+        "flex h-[calc(100dvh-10.5rem)] min-h-[16rem] flex-col gap-4 lg:h-[calc(100dvh-8rem)]",
+        className,
+      )}
+    >
       {filters ? (
         <div className="sticky top-0 z-20 flex-shrink-0 bg-background pb-2">
           {filters}

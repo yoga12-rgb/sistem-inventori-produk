@@ -124,6 +124,31 @@ const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function Select(
   const popoverRef = React.useRef<HTMLDivElement | null>(null);
   const hiddenSelectRef = React.useRef<HTMLSelectElement | null>(null);
 
+  // Sinkronkan state uncontrolled/hidden <select> ketika <form> di-reset (termasuk React 19 form action).
+  React.useEffect(() => {
+    const el = hiddenSelectRef.current;
+    const form = el?.form;
+    if (!el || !form) return;
+
+    const onFormReset = () => {
+      if (isControlled) {
+        queueMicrotask(() => {
+          if (hiddenSelectRef.current) {
+            hiddenSelectRef.current.value = String(controlledValue);
+          }
+        });
+      } else {
+        const first = options.find((o) => !o.disabled);
+        const resetTo =
+          defaultValue !== undefined ? String(defaultValue) : (first?.value ?? "");
+        setUncontrolledValue(resetTo);
+      }
+    };
+
+    form.addEventListener("reset", onFormReset);
+    return () => form.removeEventListener("reset", onFormReset);
+  }, [controlledValue, defaultValue, isControlled, options]);
+
   // Forward ref ke hidden <select> untuk kompatibilitas (dipakai bila
   // ada konsumen yang mau attach ref di kemudian hari).
   React.useImperativeHandle(forwardedRef, () => hiddenSelectRef.current!, []);
@@ -172,10 +197,13 @@ const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function Select(
     if (!open) return;
     updateCoords();
     const onScrollOrResize = () => updateCoords();
-    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("scroll", onScrollOrResize, {
+      capture: true,
+      passive: true,
+    });
     window.addEventListener("resize", onScrollOrResize);
     return () => {
-      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("scroll", onScrollOrResize, { capture: true });
       window.removeEventListener("resize", onScrollOrResize);
     };
   }, [open, updateCoords]);
@@ -183,14 +211,14 @@ const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function Select(
   // Outside click.
   React.useEffect(() => {
     if (!open) return;
-    const onPointer = (e: MouseEvent) => {
+    const onPointer = (e: PointerEvent) => {
       const t = e.target as Node;
       if (popoverRef.current?.contains(t)) return;
       if (triggerRef.current?.contains(t)) return;
       closePopover();
     };
-    document.addEventListener("mousedown", onPointer);
-    return () => document.removeEventListener("mousedown", onPointer);
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
   }, [open, closePopover]);
 
   // Apply nilai baru: update state lokal + panggil onChange dengan event-like
@@ -336,6 +364,8 @@ const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function Select(
       }
       case "Escape":
         e.preventDefault();
+        e.stopPropagation();
+        e.nativeEvent.stopImmediatePropagation();
         closePopover();
         break;
       case "Tab":

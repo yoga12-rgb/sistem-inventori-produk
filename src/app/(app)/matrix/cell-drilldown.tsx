@@ -20,6 +20,7 @@ export type CellKind =
   | "sold"
   | "transfer_in"
   | "transfer_out"
+  | "transfer_loss"
   | "produced"
   | "entered"
   | "expired"
@@ -35,6 +36,7 @@ const KIND_LABEL: Record<CellKind, string> = {
   sold: "Penjualan",
   transfer_in: "Oper masuk",
   transfer_out: "Oper keluar",
+  transfer_loss: "Susut transit",
   produced: "Produksi",
   entered: "Stok masuk (non-perishable)",
   expired: "Expired",
@@ -50,7 +52,9 @@ const MOVEMENT_LABEL: Record<string, string> = {
   entry_in: "Stok masuk",
   transfer_in: "Oper in",
   transfer_out: "Oper out",
+  transfer_loss: "Susut transit",
   sale_out: "Penjualan",
+  sale_void: "Batal jual",
   expired_out: "Expired",
   damage_out: "Rusak",
   compliment_out: "Compliment",
@@ -122,12 +126,21 @@ export function CellDrilldown({
         p_date: date,
         p_kind: activeKind,
       })
-      .then(({ data, error }) => {
-        if (!active) return;
-        if (error) setError(error.message);
-        else setRows(((data ?? []) as DetailRow[]) ?? []);
-        setLoading(false);
-      });
+      .then(
+        ({ data, error }) => {
+          if (!active) return;
+          if (error) setError(error.message);
+          else setRows(((data ?? []) as DetailRow[]) ?? []);
+          setLoading(false);
+        },
+        (err: unknown) => {
+          if (!active) return;
+          setError(
+            err instanceof Error ? err.message : "Gagal memuat detail mutasi.",
+          );
+          setLoading(false);
+        },
+      );
     /* eslint-enable react-hooks/set-state-in-effect */
     return () => {
       active = false;

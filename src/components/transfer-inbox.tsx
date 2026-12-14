@@ -2,11 +2,14 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
+import { usePathname } from "next/navigation";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { publicEnv } from "@/lib/env";
 
@@ -15,12 +18,11 @@ import { publicEnv } from "@/lib/env";
  *
  * - `incoming`: transfer berstatus pending/in_transit ke outlet user (atau
  *   semua kalau super admin).
- * - `outgoing`: transfer berstatus pending/in_transit dari outlet user
- *   (atau semua kalau super admin) — biasanya yang harus DI-SHIP.
+ * - `outgoing`: transfer berstatus pending/in_transit dari outlet user —
+ *   biasanya yang harus DI-SHIP.
  *
- * Sumber data: 1 query Supabase di mount, lalu refresh debounced setiap
- * channel `transfers` mengirim event. Polling fallback 60s untuk
- * environment tanpa realtime.
+ * Sumber data: query Supabase di mount, lalu refresh saat pathname berubah,
+ * tab aktif kembali (focus/visibilitychange), event realtime, & polling fallback.
  */
 
 type InboxCounts = {
@@ -40,49 +42,78 @@ export function TransferInboxProvider({
   isAdmin: boolean;
 }) {
   const supabase = useMemo(() => createSupabaseBrowserClient(), []);
+  const pathname = usePathname();
   const [counts, setCounts] = useState<InboxCounts>({
     incoming: 0,
     outgoing: 0,
   });
+  const mountedRef = useRef(true);
+  const lastFetchAtRef = useRef(0);
 
-  useEffect(() => {
+  const refresh = useCallback(async () => {
     if (!isAdmin && !myOutletId) return;
-    let mounted = true;
-    let debounceTimer: number | null = null;
-
-    async function refresh() {
+    lastFetchAtRef.current = Date.now();
+    try {
       const incomingQ = supabase
         .from("transfers")
         .select("id", { count: "exact", head: true })
         .in("status", ["pending", "in_transit"]);
-      const outgoingQ = supabase
-        .from("transfers")
-        .select("id", { count: "exact", head: true })
-        .in("status", ["pending", "in_transit"]);
 
-      // Filter by outlet kalau bukan admin.
       if (!isAdmin && myOutletId) {
         incomingQ.eq("to_location_id", myOutletId);
-        outgoingQ.eq("from_location_id", myOutletId);
-      } else {
-        // Admin → tidak filter; incoming/outgoing tidak relevan, set sama.
-        // Kita tampilkan total saja sebagai "incoming".
+        const outgoingQ = supabase
+          .from("transfers")
+          .select("id", { count: "exact", head: true })
+          .in("status", ["pending", "in_transit"])
+          .eq("from_location_id", myOutletId);
+
+        const [inc, out] = await Promise.all([incomingQ, outgoingQ]);
+        if (!mountedRef.current || inc.error || out.error) return;
+        setCounts({
+          incoming: inc.count ?? 0,
+          outgoing: out.count ?? 0,
+        });
+        return;
       }
 
-      const [inc, out] = await Promise.all([incomingQ, outgoingQ]);
-      if (!mounted) return;
+      const inc = await incomingQ;
+      if (!mountedRef.current || inc.error) return;
       setCounts({
         incoming: inc.count ?? 0,
-        outgoing: isAdmin ? 0 : out.count ?? 0,
+        outgoing: 0,
       });
+    } catch {
+      /* ignore transient network error */
     }
+  }, [supabase, myOutletId, isAdmin]);
 
-    void refresh();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAdmin && !myOutletId) return;
+    let subscribed = false;
+    let debounceTimer: number | null = null;
+
+    const timer = window.setTimeout(() => void refresh(), 0);
 
     const debouncedRefresh = () => {
       if (debounceTimer != null) window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => void refresh(), 500);
     };
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      if (Date.now() - lastFetchAtRef.current < 3000) return;
+      void refresh();
+    };
+
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
 
     // Realtime channel — di production akan trigger; di lokal idle.
     const channel = publicEnv.supabaseRealtimeEnabled
@@ -93,19 +124,36 @@ export function TransferInboxProvider({
             { event: "*", schema: "public", table: "transfers" },
             debouncedRefresh,
           )
-          .subscribe()
+          .subscribe((status) => {
+            subscribed = status === "SUBSCRIBED";
+          })
       : null;
 
-    // Polling fallback (60s).
-    const poll = window.setInterval(() => void refresh(), 60_000);
+    // Polling fallback (60s) hanya saat Realtime tidak aktif/terputus.
+    const poll = window.setInterval(() => {
+      if (publicEnv.supabaseRealtimeEnabled && subscribed) return;
+      void refresh();
+    }, 60_000);
 
     return () => {
-      mounted = false;
+      window.clearTimeout(timer);
       if (debounceTimer != null) window.clearTimeout(debounceTimer);
       window.clearInterval(poll);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
       if (channel) void supabase.removeChannel(channel);
     };
-  }, [supabase, myOutletId, isAdmin]);
+  }, [supabase, myOutletId, isAdmin, refresh]);
+
+  // Refresh setelah navigasi (mis. selesai buat/konfirmasi transfer) dengan throttle ringan.
+  const prevPathRef = useRef(pathname);
+  useEffect(() => {
+    if (prevPathRef.current === pathname) return;
+    prevPathRef.current = pathname;
+    if (Date.now() - lastFetchAtRef.current < 1500) return;
+    const t = window.setTimeout(() => void refresh(), 250);
+    return () => window.clearTimeout(t);
+  }, [pathname, refresh]);
 
   return (
     <InboxContext.Provider value={counts}>{children}</InboxContext.Provider>

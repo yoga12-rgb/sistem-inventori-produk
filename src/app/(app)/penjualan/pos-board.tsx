@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   useCallback,
   useEffect,
@@ -10,6 +11,7 @@ import {
 } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   Layers,
   Minus,
   Plus,
@@ -22,9 +24,11 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { CategoryBadge } from "@/components/ui/category-badge";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Sheet } from "@/components/ui/sheet";
+import { Switch } from "@/components/ui/switch";
 import {
   Tabs,
   TabsContent,
@@ -91,8 +95,10 @@ type Split = {
 type ProductMeta = {
   product: PosProduct;
   totalStock: number;
+  expiredStock: number;
   batches: Batch[];
   nearestExpiringBatch: Batch | null;
+  hasExpiredBatch: boolean;
 };
 
 const TAB_LABEL: Record<FilterTab, string> = {
@@ -271,17 +277,23 @@ export function PosBoard({
   );
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const batchRequestIdRef = useRef(0);
+  const submitInFlightRef = useRef(false);
 
   const refetchBatches = useCallback(async () => {
     if (!outletId) return;
+    const reqId = ++batchRequestIdRef.current;
     const { data, error } = await supabase
       .from("stock_batches")
       .select("id, product_id, produced_at, expires_at, remaining_qty")
       .eq("location_id", outletId)
       .gt("remaining_qty", 0)
+      .order("expires_at", { ascending: true, nullsFirst: false })
       .order("produced_at", { ascending: true });
+    if (reqId !== batchRequestIdRef.current) return;
     if (error) {
       setBatchError(error.message);
+      setBatchesByProduct({});
       return;
     }
     const grouped: Record<string, Batch[]> = {};
@@ -296,6 +308,7 @@ export function PosBoard({
     if (!outletId) return;
     let active = true;
     /* eslint-disable react-hooks/set-state-in-effect */
+    setBatchesByProduct({});
     setBatchLoading(true);
     setBatchError(null);
     void refetchBatches().finally(() => {
@@ -308,13 +321,15 @@ export function PosBoard({
     };
   }, [refetchBatches, outletId]);
 
-  // Realtime: re-fetch saat ada perubahan stok di outlet ini.
-  // Catatan: realtime Supabase disabled di dev lokal (lihat
-  // docs/development.md) — ini berfungsi di Supabase Cloud. Untuk lokal
-  // kita tetap punya fallback refetch manual setelah submit transaksi.
+  // Realtime: re-fetch saat ada perubahan stok di outlet ini (debounced).
   useEffect(() => {
     if (!outletId) return;
     if (!publicEnv.supabaseRealtimeEnabled) return;
+    let timer: number | null = null;
+    const scheduleRefetch = () => {
+      if (timer != null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => void refetchBatches(), 350);
+    };
     const channel = supabase
       .channel(`pos-stock-${outletId}`)
       .on(
@@ -325,40 +340,110 @@ export function PosBoard({
           table: "stock_batches",
           filter: `location_id=eq.${outletId}`,
         },
-        () => {
-          void refetchBatches();
-        },
+        scheduleRefetch,
       )
       .subscribe();
     return () => {
+      if (timer != null) window.clearTimeout(timer);
       void supabase.removeChannel(channel);
     };
   }, [supabase, outletId, refetchBatches]);
 
-  // Reset cart saat outlet berubah.
+  // Restore/reset draft keranjang per outlet dari sessionStorage.
+  const draftOutletRef = useRef<string | null>(null);
   useEffect(() => {
-    /* eslint-disable react-hooks/set-state-in-effect */
-    setCart([]);
-    setNotes("");
-    /* eslint-enable react-hooks/set-state-in-effect */
-  }, [outletId]);
+    if (!outletId) return;
+    draftOutletRef.current = null;
+    const timer = window.setTimeout(() => {
+      try {
+        const raw = window.sessionStorage.getItem(`pos-cart-draft:${outletId}`);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            cart?: CartItem[];
+            notes?: string;
+          };
+          const validPids = new Set(products.map((p) => p.id));
+          const sanitizedCart = Array.isArray(parsed?.cart)
+            ? parsed.cart
+                .filter((c) => validPids.has(c.product_id))
+                .map((c) => ({
+                  ...c,
+                  uid: newCartUid(),
+                }))
+            : [];
+          setCart(sanitizedCart);
+          setNotes(typeof parsed?.notes === "string" ? parsed.notes : "");
+        } else {
+          setCart([]);
+          setNotes("");
+        }
+      } catch {
+        setCart([]);
+        setNotes("");
+      }
+      draftOutletRef.current = outletId;
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [outletId, products, newCartUid]);
+
+  useEffect(() => {
+    if (!outletId || draftOutletRef.current !== outletId) return;
+    try {
+      const key = `pos-cart-draft:${outletId}`;
+      if (cart.length === 0 && !notes.trim()) {
+        window.sessionStorage.removeItem(key);
+      } else {
+        window.sessionStorage.setItem(key, JSON.stringify({ cart, notes }));
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [outletId, cart, notes]);
 
   const productMeta = useMemo<Map<string, ProductMeta>>(() => {
     const map = new Map<string, ProductMeta>();
+    const now = new Date();
     for (const p of products) {
-      const batches = batchesByProduct[p.id] ?? [];
-      const totalStock = batches.reduce(
-        (sum, b) => sum + Number(b.remaining_qty),
-        0,
-      );
+      const rawBatches = batchesByProduct[p.id] ?? [];
+      const batches: Batch[] = [];
+      let totalStock = 0;
+      let expiredStock = 0;
+      let hasExpiredBatch = false;
+
+      for (const b of rawBatches) {
+        const qty = Number(b.remaining_qty);
+        const isExpired =
+          p.is_perishable &&
+          Boolean(b.expires_at) &&
+          hoursBetween(now, b.expires_at as string) <= 0;
+        if (isExpired) {
+          hasExpiredBatch = true;
+          expiredStock += qty;
+        } else {
+          batches.push(b);
+          totalStock += qty;
+        }
+      }
+
       const nearestExpiringBatch = p.is_perishable
-        ? batches.find(
-            (b) =>
-              b.expires_at &&
-              hoursBetween(new Date(), b.expires_at) <= p.expiry_warning_hours,
-          ) ?? null
+        ? batches
+            .filter(
+              (b): b is Batch & { expires_at: string } =>
+                Boolean(b.expires_at) &&
+                hoursBetween(now, b.expires_at as string) <=
+                  p.expiry_warning_hours,
+            )
+            .sort((a, b) => Date.parse(a.expires_at) - Date.parse(b.expires_at))[0] ??
+          null
         : null;
-      map.set(p.id, { product: p, totalStock, batches, nearestExpiringBatch });
+      map.set(p.id, {
+        product: p,
+        totalStock,
+        expiredStock,
+        batches,
+        nearestExpiringBatch,
+        hasExpiredBatch,
+      });
     }
     return map;
   }, [products, batchesByProduct]);
@@ -438,7 +523,10 @@ export function PosBoard({
     const errs: string[] = [];
     for (const ci of cart) {
       const meta = productMeta.get(ci.product_id);
-      if (!meta) continue;
+      if (!meta) {
+        errs.push("Ada produk nonaktif di keranjang — hapus terlebih dahulu");
+        continue;
+      }
       const totalQty = ci.splits.reduce((s, x) => s + x.quantity, 0);
       if (totalQty <= 0) {
         errs.push(`${meta.product.name}: qty kosong`);
@@ -450,7 +538,9 @@ export function PosBoard({
         for (const s of ci.splits) {
           const b = meta.batches.find((x) => x.id === s.batch_id);
           if (!b) {
-            errs.push(`${meta.product.name}: batch tidak ditemukan`);
+            errs.push(
+              `${meta.product.name}: batch tidak tersedia atau sudah expired`,
+            );
           } else if (s.quantity > Number(b.remaining_qty)) {
             errs.push(
               `${meta.product.name}: batch ${b.id.slice(0, 6)} hanya ${formatNumber(b.remaining_qty)} ${meta.product.unit}`,
@@ -563,47 +653,68 @@ export function PosBoard({
   const clearCart = useCallback(() => {
     setCart([]);
     setNotes("");
-  }, []);
+    if (outletId && typeof window !== "undefined") {
+      try {
+        window.sessionStorage.removeItem(`pos-cart-draft:${outletId}`);
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [outletId]);
 
   const handleSubmit = useCallback(async () => {
-    if (!canSubmit) return;
-    const fd = new FormData();
-    fd.set("location_id", outletId);
-    fd.set("occurred_at", new Date().toISOString());
-    fd.set("notes", notes);
-    fd.set(
-      "items",
-      JSON.stringify(
-        // Setiap split = 1 sale_item (boleh banyak per produk).
-        cart.flatMap((c) =>
-          c.splits
-            .filter((s) => s.quantity > 0)
-            .map((s) => ({
-              product_id: c.product_id,
-              quantity: s.quantity,
-              override_batch_id: s.batch_id,
-            })),
-        ),
-      ),
-    );
+    if (!canSubmit || submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setSubmitting(true);
-    const result = await createSaleAction({ ok: false }, fd);
-    setSubmitting(false);
-    if (result.ok) {
-      toast.success("Transaksi tercatat", "Stok sudah dipotong otomatis.");
-      clearCart();
-      setCartSheetOpen(false);
-      // Refetch manual karena realtime di-disable di dev lokal.
-      // Di production, realtime channel juga akan memicu refetch (idempotent).
-      void refetchBatches();
-      setHistoryRefreshKey((k) => k + 1);
-    } else {
-      toast.error("Gagal mencatat", result.message ?? "Periksa kembali isian.");
+    try {
+      const fd = new FormData();
+      fd.set("location_id", outletId);
+      fd.set("occurred_at", new Date().toISOString());
+      fd.set("notes", notes);
+      fd.set(
+        "items",
+        JSON.stringify(
+          // Setiap split = 1 sale_item (boleh banyak per produk).
+          cart.flatMap((c) =>
+            c.splits
+              .filter((s) => s.quantity > 0)
+              .map((s) => ({
+                product_id: c.product_id,
+                quantity: s.quantity,
+                override_batch_id: s.batch_id,
+              })),
+          ),
+        ),
+      );
+      const result = await createSaleAction({ ok: false }, fd);
+      if (result.ok) {
+        toast.success("Transaksi tercatat", "Stok sudah dipotong otomatis.");
+        clearCart();
+        setCartSheetOpen(false);
+        // Refetch manual karena realtime di-disable di dev lokal.
+        // Di production, realtime channel juga akan memicu refetch (idempotent).
+        void refetchBatches();
+        setHistoryRefreshKey((k) => k + 1);
+      } else {
+        toast.error(
+          "Gagal mencatat",
+          result.message ?? "Periksa kembali isian.",
+        );
+      }
+    } catch {
+      toast.error(
+        "Gagal mencatat",
+        "Koneksi bermasalah saat menyimpan transaksi.",
+      );
+    } finally {
+      submitInFlightRef.current = false;
+      setSubmitting(false);
     }
   }, [canSubmit, outletId, notes, cart, toast, clearCart, refetchBatches]);
 
-  // Keyboard shortcuts: "/" focus search, Ctrl/Cmd+Enter submit.
+  // Keyboard shortcuts: "/" focus search, Ctrl/Cmd+Enter submit (hanya saat tab Kasir).
   useEffect(() => {
+    if (pageTab !== "kasir") return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       const inField =
@@ -623,7 +734,7 @@ export function PosBoard({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [canSubmit, handleSubmit]);
+  }, [canSubmit, handleSubmit, pageTab]);
 
   const pickerProduct = pickerProductId
     ? productMeta.get(pickerProductId)
@@ -637,7 +748,7 @@ export function PosBoard({
     <Tabs
       value={pageTab}
       onValueChange={(v) => setPageTab(v as PageTab)}
-      className="flex h-[calc(100dvh-10.5rem)] min-h-[32rem] flex-col gap-3 lg:h-[calc(100dvh-8rem)]"
+      className="flex h-[calc(100dvh-10.5rem)] min-h-[18rem] flex-col gap-3 lg:h-[calc(100dvh-8rem)]"
     >
       <div className="sticky top-0 z-30 flex-shrink-0 bg-background pb-1">
         <TabsList className="h-10">
@@ -653,10 +764,10 @@ export function PosBoard({
       </div>
 
       <TabsContent value="kasir" className="mt-0 min-h-0 flex-1">
-        <div className="grid h-full min-h-0 gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="grid h-full min-h-0 gap-3 md:grid-cols-[minmax(0,1fr)_280px] lg:grid-cols-[minmax(0,1fr)_340px]">
           <div className="flex min-h-0 flex-col gap-3">
             <div className="flex flex-shrink-0 flex-wrap items-end gap-3">
-          <div className="min-w-60 flex-1">
+          <div className="min-w-52 flex-1">
             <label className="flex flex-col gap-1.5">
               <span className="text-xs font-medium text-muted-foreground">
                 Cari produk
@@ -669,7 +780,7 @@ export function PosBoard({
                 <Input
                   ref={searchInputRef}
                   type="search"
-                  placeholder="Nama atau SKU… (tekan / untuk fokus)"
+                  placeholder="Cari nama atau SKU…"
                   value={search}
                   onChange={(e) => setSearch(e.currentTarget.value)}
                   className="pl-9"
@@ -709,7 +820,7 @@ export function PosBoard({
                 type="button"
                 onClick={() => setTab(t)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                  "inline-flex min-h-9 flex-shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors",
                   active
                     ? "border-primary/40 bg-primary/10 text-primary"
                     : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground",
@@ -717,7 +828,7 @@ export function PosBoard({
               >
                 {TAB_LABEL[t]}
                 {badge != null ? (
-                  <span className="rounded-full bg-warning/20 px-1.5 text-[10px] font-semibold text-warning">
+                  <span className="rounded-full bg-warning/20 px-1.5 text-[10px] font-semibold text-warning-foreground">
                     {badge}
                   </span>
                 ) : null}
@@ -725,20 +836,19 @@ export function PosBoard({
             );
           })}
 
-          <label className="ml-auto flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
+          <div className="ml-auto">
+            <Switch
               checked={showOutOfStock}
               onChange={(e) => setShowOutOfStock(e.currentTarget.checked)}
-              className="h-4 w-4 rounded border-border accent-primary"
+              label="Stok habis"
+              className="text-xs text-muted-foreground"
             />
-            Tampilkan stok habis
-          </label>
+          </div>
             </div>
 
-            {/* Baris chip kategori (AND dengan tab di atas) */}
+            {/* Baris chip kategori (1 baris horizontal swipeable di tablet) */}
             {categories.length > 0 || (categoryCounts.none ?? 0) > 0 ? (
-              <div className="flex flex-shrink-0 flex-wrap items-center gap-2">
+              <div className="no-scrollbar flex flex-shrink-0 flex-nowrap items-center gap-2 overflow-x-auto pb-1">
             <CategoryChip
               active={categoryFilter === "all"}
               onClick={() => setCategoryFilter("all")}
@@ -768,17 +878,27 @@ export function PosBoard({
             ) : null}
 
             {expiredProductCount > 0 ? (
-              <div className="flex flex-shrink-0 items-start gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
-            <div>
-              <p className="font-medium">
-                {expiredProductCount} produk aktif di outlet ini sudah melewati
-                masa expired.
-              </p>
-              <p className="mt-0.5 text-xs text-destructive/80">
-                Jangan jual produk ini. Catat sebagai expired dari halaman Stok.
-              </p>
-            </div>
+              <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
+                  <div>
+                    <p className="font-medium">
+                      {expiredProductCount} produk aktif di outlet ini sudah
+                      melewati masa expired.
+                    </p>
+                    <p className="mt-0.5 text-xs text-destructive/80">
+                      Produk expired tidak dapat dijual dan perlu dicatat sebagai
+                      expired di halaman Stok.
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  href="/stok?alert=expiring"
+                  className="inline-flex min-h-9 flex-shrink-0 items-center gap-1.5 rounded-md border border-destructive/40 bg-background/80 px-3 py-1.5 text-xs font-semibold text-destructive transition-colors hover:bg-background"
+                >
+                  Buang di Stok
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
               </div>
             ) : null}
 
@@ -827,7 +947,7 @@ export function PosBoard({
             </div>
           </div>
 
-          <aside className="hidden min-h-0 lg:block">
+          <aside className="hidden min-h-0 md:block">
             <div className="sticky top-0 h-full min-h-0">
               <CartPanel
                 outlets={outlets}
@@ -870,9 +990,9 @@ export function PosBoard({
         />
       </TabsContent>
 
-      {/* Floating cart bottom (mobile) — hanya saat tab Kasir aktif. */}
+      {/* Floating cart bottom (mobile / narrow portrait) — hanya saat tab Kasir aktif. */}
       {pageTab === "kasir" ? (
-        <div className="fixed inset-x-0 bottom-16 z-30 px-4 lg:hidden">
+        <div className="fixed inset-x-0 bottom-16 z-30 px-4 md:hidden">
           {cart.length > 0 ? (
             <button
               type="button"
@@ -967,13 +1087,12 @@ function CategoryChip({
   color?: string | null;
   count: number;
 }) {
-  // Saat aktif, pakai warna kategori sebagai aksen (kalau ada).
+  // Saat aktif, tampilkan tint + dot warna kategori dengan teks kontras tinggi.
   const activeStyle =
     active && color
       ? {
-          borderColor: `${color}80`,
-          backgroundColor: `${color}1f`,
-          color: color,
+          borderColor: `color-mix(in srgb, ${color} 55%, var(--border))`,
+          backgroundColor: `color-mix(in srgb, ${color} 18%, var(--card))`,
         }
       : undefined;
   return (
@@ -981,21 +1100,28 @@ function CategoryChip({
       type="button"
       onClick={onClick}
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+        "inline-flex min-h-9 flex-shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors",
         active
           ? color
-            ? ""
+            ? "text-foreground"
             : "border-primary/40 bg-primary/10 text-primary"
           : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground",
       )}
       style={activeStyle}
     >
+      {color ? (
+        <span
+          aria-hidden
+          className="h-2 w-2 flex-shrink-0 rounded-full ring-1 ring-black/20 dark:ring-white/30"
+          style={{ backgroundColor: color }}
+        />
+      ) : null}
       {icon ? <span>{icon}</span> : null}
-      {label}
+      <span>{label}</span>
       <span
         className={cn(
           "rounded-full px-1.5 text-[10px] tabular-nums",
-          active ? "bg-current/10" : "bg-muted",
+          active ? "bg-foreground/10" : "bg-muted",
         )}
       >
         {count}
@@ -1020,7 +1146,7 @@ function ProductCard({
     expiringSoon && meta.nearestExpiringBatch?.expires_at
       ? hoursBetween(new Date(), meta.nearestExpiringBatch.expires_at)
       : null;
-  const expired = hoursToExp != null && hoursToExp <= 0;
+  const expired = meta.hasExpiredBatch && meta.totalStock <= 0;
 
   return (
     <button
@@ -1028,11 +1154,11 @@ function ProductCard({
       onClick={onTap}
       disabled={oos}
       className={cn(
-        "relative flex h-full min-h-24 w-full flex-col gap-1.5 rounded-lg border bg-card p-2.5 text-left transition-colors",
+        "relative flex h-full min-h-24 w-full flex-col gap-1.5 rounded-lg border bg-card p-2.5 text-left transition-[transform,colors,border-color]",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         oos
           ? "cursor-not-allowed opacity-50"
-          : "hover:border-primary/40 hover:bg-accent/30 active:scale-[0.99]",
+          : "hover:border-primary/40 hover:bg-accent/30 active:scale-[0.98] active:bg-accent/40",
         inCartQty > 0 && "border-primary/50",
       )}
     >
@@ -1046,23 +1172,12 @@ function ProductCard({
               {product.sku}
             </span>
             {product.category ? (
-              <span
-                className="inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] font-medium"
-                style={
-                  product.category.color
-                    ? {
-                        borderColor: `${product.category.color}66`,
-                        backgroundColor: `${product.category.color}1f`,
-                        color: product.category.color,
-                      }
-                    : undefined
-                }
-              >
-                {product.category.icon ? (
-                  <span>{product.category.icon}</span>
-                ) : null}
-                {product.category.name}
-              </span>
+              <CategoryBadge
+                name={product.category.name}
+                color={product.category.color}
+                icon={product.category.icon}
+                size="xs"
+              />
             ) : null}
           </div>
         </div>
@@ -1084,14 +1199,20 @@ function ProductCard({
         {product.is_perishable ? (
           <Badge variant="warning">Perishable</Badge>
         ) : null}
-        {expiringSoon && hoursToExp != null ? (
-          <Badge variant={expired ? "danger" : "warning"} className="gap-1">
+        {meta.hasExpiredBatch ? (
+          <Badge variant="danger" className="gap-1">
             <AlertTriangle className="h-3 w-3" />
             {expired
-              ? "Expired"
-              : hoursToExp < 24
-                ? `${Math.round(hoursToExp)}j lagi`
-                : `${Math.round(hoursToExp / 24)}h lagi`}
+              ? `Expired (${formatNumber(meta.expiredStock)} ${product.unit})`
+              : `Ada batch expired (${formatNumber(meta.expiredStock)})`}
+          </Badge>
+        ) : null}
+        {expiringSoon && hoursToExp != null && hoursToExp > 0 ? (
+          <Badge variant="warning" className="gap-1">
+            <AlertTriangle className="h-3 w-3" />
+            {hoursToExp < 24
+              ? `${Math.round(hoursToExp)}j lagi`
+              : `${Math.round(hoursToExp / 24)}h lagi`}
             {product.expiry_discount_percent > 0
               ? ` · −${Math.round(product.expiry_discount_percent)}%`
               : ""}
@@ -1142,6 +1263,7 @@ function CartPanel({
   submitting: boolean;
   embedded?: boolean;
 }) {
+  const [draftQty, setDraftQty] = useState<Record<string, string>>({});
   const totalQty = cart.reduce(
     (s, c) => s + c.splits.reduce((a, x) => a + x.quantity, 0),
     0,
@@ -1213,7 +1335,28 @@ function CartPanel({
         ) : (
           cart.map((ci) => {
             const meta = productMeta.get(ci.product_id);
-            if (!meta) return null;
+            if (!meta) {
+              return (
+                <div
+                  key={ci.uid}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+                >
+                  <div>
+                    <div className="font-medium">Produk tidak aktif</div>
+                    <div>Hapus item ini agar transaksi bisa dilanjutkan.</div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Hapus dari keranjang"
+                    onClick={() => onRemove(ci.uid)}
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                </div>
+              );
+            }
             const totalLineQty = ci.splits.reduce((s, x) => s + x.quantity, 0);
             const isManual =
               ci.splits.length > 0 &&
@@ -1283,35 +1426,71 @@ function CartPanel({
                     <div className="inline-flex items-center rounded-md border">
                       <button
                         type="button"
-                        onClick={() => onIncrementFifo(ci.uid, -1)}
+                        onClick={() => {
+                          setDraftQty((prev) => {
+                            if (!(ci.uid in prev)) return prev;
+                            const next = { ...prev };
+                            delete next[ci.uid];
+                            return next;
+                          });
+                          onIncrementFifo(ci.uid, -1);
+                        }}
                         disabled={totalLineQty <= 1}
-                        className="grid h-8 w-8 place-items-center disabled:opacity-40"
+                        className="grid h-11 w-11 place-items-center active:bg-accent disabled:opacity-40"
                         aria-label="Kurangi"
                       >
-                        <Minus className="h-3.5 w-3.5" />
+                        <Minus className="h-4 w-4" />
                       </button>
                       <input
                         type="number"
                         min={1}
                         step="1"
                         inputMode="numeric"
-                        value={totalLineQty}
-                        onChange={(e) =>
-                          onSetFifoQty(
-                            ci.uid,
-                            Number(e.currentTarget.value),
-                          )
+                        value={
+                          ci.uid in draftQty
+                            ? draftQty[ci.uid]
+                            : String(totalLineQty)
                         }
-                        className="h-8 w-12 border-x bg-transparent text-center text-sm tabular-nums focus:outline-none"
+                        onChange={(e) => {
+                          const raw = e.currentTarget.value;
+                          setDraftQty((prev) => ({ ...prev, [ci.uid]: raw }));
+                          const parsed = Math.floor(Number(raw));
+                          if (raw.trim() !== "" && Number.isFinite(parsed) && parsed >= 1) {
+                            onSetFifoQty(ci.uid, parsed);
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const raw = e.currentTarget.value;
+                          setDraftQty((prev) => {
+                            const next = { ...prev };
+                            delete next[ci.uid];
+                            return next;
+                          });
+                          const parsed = Math.floor(Number(raw));
+                          if (!Number.isFinite(parsed) || parsed < 1) {
+                            onSetFifoQty(ci.uid, 1);
+                          } else {
+                            onSetFifoQty(ci.uid, parsed);
+                          }
+                        }}
+                        className="h-11 w-12 border-x bg-transparent text-center text-base tabular-nums focus:outline-none"
                       />
                       <button
                         type="button"
-                        onClick={() => onIncrementFifo(ci.uid, +1)}
+                        onClick={() => {
+                          setDraftQty((prev) => {
+                            if (!(ci.uid in prev)) return prev;
+                            const next = { ...prev };
+                            delete next[ci.uid];
+                            return next;
+                          });
+                          onIncrementFifo(ci.uid, +1);
+                        }}
                         disabled={totalLineQty >= meta.totalStock}
-                        className="grid h-8 w-8 place-items-center disabled:opacity-40"
+                        className="grid h-11 w-11 place-items-center active:bg-accent disabled:opacity-40"
                         aria-label="Tambah"
                       >
-                        <Plus className="h-3.5 w-3.5" />
+                        <Plus className="h-4 w-4" />
                       </button>
                     </div>
                     <span className="text-xs text-muted-foreground">
@@ -1326,20 +1505,20 @@ function CartPanel({
                     type="button"
                     onClick={() => onPickBatch(ci.uid, ci.product_id)}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                      "inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
                       isManual
                         ? "border-primary/40 bg-primary/10 text-primary"
                         : "border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground",
                     )}
                   >
-                    <Layers className="h-3 w-3" />
+                    <Layers className="h-3.5 w-3.5" />
                     {isManual
                       ? `${ci.splits.length} batch dipilih`
                       : "FEFO otomatis"}
                   </button>
                   {meta.nearestExpiringBatch ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
-                      <AlertTriangle className="h-3 w-3" />
+                    <span className="inline-flex items-center gap-1 rounded-full bg-warning/20 px-2 py-0.5 text-[11px] font-medium text-warning-foreground">
+                      <AlertTriangle className="h-3 w-3 text-warning" />
                       Exp {formatDate(meta.nearestExpiringBatch.expires_at!)}
                       {meta.product.expiry_discount_percent > 0
                         ? ` · −${Math.round(meta.product.expiry_discount_percent)}%`

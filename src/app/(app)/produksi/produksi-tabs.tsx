@@ -1,23 +1,26 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { History, Package, Sparkles } from "lucide-react";
+import { Factory, History, Package, TrendingUp } from "lucide-react";
 import {
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
 } from "@/components/ui/tabs";
+import { useToast } from "@/components/ui/toast";
 import { useMasterData } from "@/components/master-data-provider";
 import { ProductionForm } from "./production-form";
 import { ProductionHistory } from "./production-history";
+import { ProductionPlan } from "./production-plan";
 import { StockEntryForm } from "./stock-entry-form";
 
 const TAB_KEY = "produksi-tab";
-type TabKey = "produksi" | "stok-masuk" | "riwayat";
+type TabKey = "rencana" | "produksi" | "stok-masuk" | "riwayat";
 
 export function ProduksiTabs() {
   const master = useMasterData();
+  const toast = useToast();
   const products = master.products;
   const locations = master.locations;
   const centralKitchens = useMemo(
@@ -26,12 +29,18 @@ export function ProduksiTabs() {
   );
 
   const [tab, setTab] = useState<TabKey>("produksi");
+  const [hydrated, setHydrated] = useState(false);
+  const [prefillDraft, setPrefillDraft] = useState<{
+    key: number;
+    items: Array<{ product_id: string; quantity: number }>;
+  } | null>(null);
 
   // Restore tab dari localStorage (sekali saat mount).
   useEffect(() => {
     if (typeof window === "undefined") return;
     const saved = window.localStorage.getItem(TAB_KEY);
     if (
+      saved === "rencana" ||
       saved === "produksi" ||
       saved === "stok-masuk" ||
       saved === "riwayat"
@@ -39,13 +48,14 @@ export function ProduksiTabs() {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setTab(saved);
     }
+    setHydrated(true);
   }, []);
 
   // Persist saat berubah.
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (!hydrated || typeof window === "undefined") return;
     window.localStorage.setItem(TAB_KEY, tab);
-  }, [tab]);
+  }, [hydrated, tab]);
 
   const nonPerishableProducts = useMemo(
     () => products.filter((p) => !p.is_perishable),
@@ -61,10 +71,14 @@ export function ProduksiTabs() {
       onValueChange={(v) => setTab(v as TabKey)}
       className="flex h-[calc(100dvh-10.5rem)] min-h-[32rem] flex-col gap-2 lg:h-[calc(100dvh-8rem)]"
     >
-      <div className="sticky top-0 z-30 flex-shrink-0 bg-background pb-1">
+      <div className="sticky top-0 z-30 flex-shrink-0 overflow-x-auto bg-background pb-1 no-scrollbar">
         <TabsList className="h-10">
+          <TabsTrigger value="rencana">
+            <TrendingUp className="h-4 w-4" />
+            Rencana produksi
+          </TabsTrigger>
           <TabsTrigger value="produksi">
-            <Sparkles className="h-4 w-4" />
+            <Factory className="h-4 w-4" />
             Catat produksi
           </TabsTrigger>
           <TabsTrigger value="stok-masuk">
@@ -78,15 +92,36 @@ export function ProduksiTabs() {
         </TabsList>
       </div>
 
+      <TabsContent value="rencana" className="mt-0 min-h-0 flex-1">
+        <div className="flex h-full min-h-0 flex-col rounded-xl border bg-card p-3">
+          <ProductionPlan
+            active={tab === "rencana"}
+            onApplyToProduction={(items) => {
+              setPrefillDraft((prev) => ({
+                key: (prev?.key ?? 0) + 1,
+                items,
+              }));
+              setTab("produksi");
+              toast.success(
+                "Draft produksi diisi",
+                `${items.length} varian dari Rencana Produksi dimuat ke form.`,
+              );
+            }}
+          />
+        </div>
+      </TabsContent>
+
       <TabsContent value="produksi" className="mt-0 min-h-0 flex-1">
         <div className="flex h-full min-h-0 flex-col rounded-xl border bg-card p-3">
           <div className="mb-2 flex-shrink-0">
             <h2 className="text-base font-semibold">Catat produksi</h2>
           </div>
           <ProductionForm
+            key={prefillDraft?.key ?? 0}
             products={products}
             centralKitchens={centralKitchens}
             defaultLocationId={centralKitchens[0].id}
+            initialItems={prefillDraft?.items}
           />
         </div>
       </TabsContent>
@@ -133,11 +168,7 @@ export function ProduksiTabs() {
             bandwidth Supabase.
           */}
           <ProductionHistory
-            centralKitchens={centralKitchens.map((l) => ({
-              id: l.id,
-              code: l.code,
-              name: l.name,
-            }))}
+            centralKitchens={centralKitchens}
             defaultLocationId={centralKitchens[0]?.id ?? null}
             active={tab === "riwayat"}
           />
